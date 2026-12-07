@@ -1,0 +1,6 @@
+{
+  "name": "AnkiSwipe",
+  "description": "Bunpo-inspired, swipe-based flashcard study companion for AnkiDroid with independent per-deck field ordering, one-tap note editing, and a Glance home screen widget.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

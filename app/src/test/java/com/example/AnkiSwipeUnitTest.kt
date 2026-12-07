@@ -1,0 +1,273 @@
+package com.example
+
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import com.example.data.ankidroid.AnkiConnectionStatus
+import com.example.data.ankidroid.AnkiDeck
+import com.example.data.ankidroid.AnkiDroidRepository
+import com.example.data.ankidroid.AnkiField
+import com.example.data.ankidroid.AnkiReviewRating
+import com.example.data.ankidroid.AnkiStudyCard
+import com.example.data.ankidroid.NoteUpdateResult
+import com.example.data.ankidroid.ReviewSubmissionResult
+import com.example.data.preferences.AppPreferencesRepository
+import com.example.ui.fieldorder.FieldOrderViewModel
+import com.example.ui.study.StudyUiState
+import com.example.ui.study.StudyViewModel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class AnkiSwipeUnitTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    private val testDispatcher = UnconfinedTestDispatcher()
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(testDispatcher)
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    private fun createTestPrefs(scope: CoroutineScope): AppPreferencesRepository {
+        val file = File(tempFolder.newFolder(), "test_ankiswipe.preferences_pb")
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = scope,
+            produceFile = { file }
+        )
+        return AppPreferencesRepository(dataStore)
+    }
+
+    @Test
+    fun `orderedFields respects custom order and handles missing and extra fields`() {
+        val card = AnkiStudyCard(
+            noteId = 10L,
+            cardOrd = 0,
+            deckId = 1L,
+            modelId = 99L,
+            modelName = "Japanese Vocab",
+            fields = listOf(
+                AnkiField(0, "Japanese", "食べる", "食べる"),
+                AnkiField(1, "Reading", "たべる", "たべる"),
+                AnkiField(2, "Meaning", "to eat", "to eat"),
+                AnkiField(3, "Notes", "ichidan verb", "ichidan verb")
+            )
+        )
+
+        val reordered = card.orderedFields(listOf("Meaning", "NonExistent", "Japanese"))
+        assertEquals(
+            listOf("Meaning", "Japanese", "Reading", "Notes"),
+            reordered.map { it.name }
+        )
+    }
+
+    @Test
+    fun `AnkiReviewRating maps to exact AnkiDroid EASE values for 2, 3, and 4 button cards`() {
+        assertEquals(1, AnkiReviewRating.AGAIN.toAnkiEase(4))
+        assertEquals(1, AnkiReviewRating.AGAIN.toAnkiEase(3))
+        assertEquals(1, AnkiReviewRating.AGAIN.toAnkiEase(2))
+
+        assertEquals(3, AnkiReviewRating.GOOD.toAnkiEase(4))
+        assertEquals(2, AnkiReviewRating.GOOD.toAnkiEase(3))
+        assertEquals(2, AnkiReviewRating.GOOD.toAnkiEase(2))
+    }
+
+    @Test
+    fun `FieldOrderViewModel persists independent field order per deck`() = runTest(testDispatcher) {
+        val prefs = createTestPrefs(backgroundScope)
+        val repo = FakeJvmAnkiRepository()
+        val vm = FieldOrderViewModel(repo, prefs)
+
+        vm.initialize(1L, "Japanese")
+        vm.uiState.first { !it.isLoading && it.workingOrder.isNotEmpty() }
+        assertEquals(listOf("Japanese", "Reading", "Meaning"), vm.uiState.value.workingOrder)
+
+        vm.moveField(0, 2)
+        vm.saveOrder()
+        vm.uiState.first { it.hasSavedCustomOrder && !it.hasUnsavedChanges }
+
+        assertEquals(listOf("Reading", "Meaning", "Japanese"), prefs.getDeckFieldOrder(1L).first())
+        assertEquals(emptyList<String>(), prefs.getDeckFieldOrder(2L).first())
+
+        vm.selectDeck(AnkiDeck(2L, "Spanish"))
+        vm.uiState.first { !it.isLoading && it.selectedDeckId == 2L }
+        assertEquals(listOf("Front", "Back"), vm.uiState.value.workingOrder)
+
+        // Resetting deck 2 must not alter deck 1
+        vm.resetOrder()
+        vm.uiState.first { !it.hasSavedCustomOrder }
+        assertEquals(listOf("Reading", "Meaning", "Japanese"), prefs.getDeckFieldOrder(1L).first())
+    }
+
+    @Test
+    fun `StudyViewModel field swiping never submits reviews and explicit rating guards duplicates`() =
+        runTest(testDispatcher) {
+            val prefs = createTestPrefs(backgroundScope)
+            val repo = FakeJvmAnkiRepository()
+            val vm = StudyViewModel(repo, prefs)
+
+            vm.loadDeckStudySession(1L, "Japanese")
+            val ready = vm.uiState.filterIsInstance<StudyUiState.Ready>().first()
+            assertEquals("Japanese", ready.currentField?.name)
+            assertEquals(0, repo.submittedReviews.size)
+
+            vm.nextField()
+            vm.nextField()
+            vm.previousField()
+            advanceUntilIdle()
+
+            val afterSwipe = vm.uiState.value as StudyUiState.Ready
+            assertEquals(1, afterSwipe.currentFieldIndex)
+            assertEquals("Reading", afterSwipe.currentField?.name)
+            assertEquals(0, repo.submittedReviews.size)
+
+            vm.submitReview(AnkiReviewRating.GOOD)
+            vm.submitReview(AnkiReviewRating.GOOD)
+            val nextCardState = vm.uiState
+                .filterIsInstance<StudyUiState.Ready>()
+                .first { it.card.noteId == 200L }
+
+            assertEquals(1, repo.submittedReviews.size)
+            assertEquals(100L to AnkiReviewRating.GOOD, repo.submittedReviews.first())
+            assertEquals(200L, nextCardState.card.noteId)
+        }
+
+    @Test
+    fun `StudyViewModel saveNoteEdits updates existing note and refreshes fields`() =
+        runTest(testDispatcher) {
+            val prefs = createTestPrefs(backgroundScope)
+            val repo = FakeJvmAnkiRepository()
+            val vm = StudyViewModel(repo, prefs)
+
+            vm.loadDeckStudySession(1L, "Japanese")
+            vm.uiState.filterIsInstance<StudyUiState.Ready>().first()
+
+            vm.openEditSheet()
+            assertTrue((vm.uiState.value as StudyUiState.Ready).isEditingSheetOpen)
+
+            vm.saveNoteEdits(listOf("飲む", "のむ", "to drink"))
+            val updated = vm.uiState
+                .filterIsInstance<StudyUiState.Ready>()
+                .first { !it.isEditingSheetOpen && it.orderedFields[0].rawValue == "飲む" }
+
+            assertFalse(updated.isEditingSheetOpen)
+            assertEquals(listOf("飲む", "のむ", "to drink"), repo.lastUpdatedFields)
+            assertEquals("飲む", updated.orderedFields[0].rawValue)
+        }
+
+    private class FakeJvmAnkiRepository : AnkiDroidRepository {
+        val submittedReviews = mutableListOf<Pair<Long, AnkiReviewRating>>()
+        var lastUpdatedFields: List<String>? = null
+
+        private val cards = mutableListOf(
+            AnkiStudyCard(
+                noteId = 100L,
+                cardOrd = 0,
+                deckId = 1L,
+                modelId = 10L,
+                modelName = "Vocab",
+                fields = listOf(
+                    AnkiField(0, "Japanese", "食べる", "食べる"),
+                    AnkiField(1, "Reading", "たべる", "たべる"),
+                    AnkiField(2, "Meaning", "to eat", "to eat")
+                )
+            ),
+            AnkiStudyCard(
+                noteId = 200L,
+                cardOrd = 0,
+                deckId = 1L,
+                modelId = 10L,
+                modelName = "Vocab",
+                fields = listOf(
+                    AnkiField(0, "Japanese", "行く", "行く"),
+                    AnkiField(1, "Reading", "いく", "いく"),
+                    AnkiField(2, "Meaning", "to go", "to go")
+                )
+            )
+        )
+
+        override suspend fun checkConnection(): AnkiConnectionStatus =
+            AnkiConnectionStatus.Connected("com.ichi2.anki", 2)
+
+        override suspend fun getDecks(): Result<List<AnkiDeck>> =
+            Result.success(
+                listOf(
+                    AnkiDeck(1L, "Japanese", 1, 0, 1),
+                    AnkiDeck(2L, "Spanish", 2, 0, 0)
+                )
+            )
+
+        override suspend fun getNextDueCard(deckId: Long): Result<AnkiStudyCard?> =
+            Result.success(cards.firstOrNull { it.deckId == deckId })
+
+        override suspend fun getDueCards(deckId: Long, limit: Int): Result<List<AnkiStudyCard>> =
+            Result.success(cards.filter { it.deckId == deckId }.take(limit))
+
+        override suspend fun getCardForNote(
+            noteId: Long,
+            cardOrd: Int,
+            deckId: Long,
+            buttonCount: Int,
+            againInterval: String?,
+            goodInterval: String?
+        ): Result<AnkiStudyCard?> = Result.success(cards.firstOrNull { it.noteId == noteId })
+
+        override suspend fun getDeckFieldNames(deckId: Long, deckName: String): Result<List<String>> =
+            Result.success(
+                if (deckId == 1L) listOf("Japanese", "Reading", "Meaning")
+                else listOf("Front", "Back")
+            )
+
+        override suspend fun submitReview(
+            card: AnkiStudyCard,
+            rating: AnkiReviewRating,
+            timeTakenMs: Long
+        ): ReviewSubmissionResult {
+            delay(40)
+            submittedReviews.add(card.noteId to rating)
+            cards.removeAll { it.noteId == card.noteId }
+            return ReviewSubmissionResult.Success
+        }
+
+        override suspend fun updateNoteFields(
+            noteId: Long,
+            updatedRawFields: List<String>
+        ): NoteUpdateResult {
+            lastUpdatedFields = updatedRawFields
+            val idx = cards.indexOfFirst { it.noteId == noteId }
+            if (idx >= 0) {
+                val old = cards[idx]
+                cards[idx] = old.copy(
+                    fields = old.fields.mapIndexed { i, f ->
+                        val v = updatedRawFields.getOrElse(i) { f.rawValue }
+                        f.copy(rawValue = v, displayText = v)
+                    }
+                )
+            }
+            return NoteUpdateResult.Success
+        }
+    }
+}

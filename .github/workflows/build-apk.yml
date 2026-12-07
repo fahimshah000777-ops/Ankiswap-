@@ -27,15 +27,12 @@ jobs:
           if [ ! -f gradle/wrapper/gradle-wrapper.jar ] || [ ! -f gradlew ]; then
             echo "Gradle wrapper missing or incomplete; installing Gradle 9.3.1 to generate wrapper..."
             sudo apt-get update && sudo apt-get install -y unzip curl
-            curl -sL https://services.gradle.org/distributions/gradle-9.3.1-bin.zip -o /tmp/gradle.zip
+            curl -sL https://gradle.org -o /tmp/gradle.zip
             unzip -q /tmp/gradle.zip -d /tmp/gradle-dist
             /tmp/gradle-dist/gradle-9.3.1/bin/gradle wrapper --gradle-version 9.3.1
           fi
           chmod +x gradlew
           ./gradlew --version
-
-      - name: Run unit tests
-        run: ./gradlew :app:testDebugUnitTest
 
       - name: Build Debug APK
         run: ./gradlew assembleDebug

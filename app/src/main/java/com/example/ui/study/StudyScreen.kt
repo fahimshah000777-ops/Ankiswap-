@@ -48,10 +48,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.ankidroid.AnkiFieldMediaParser
 import com.example.data.ankidroid.AnkiReviewRating
 import com.example.ui.study.components.EditCardBottomSheet
+import com.example.ui.study.components.MediaPermissionBanner
 import com.example.ui.study.components.ReviewActionBar
 import com.example.ui.study.components.SwipeFlashcardDeck
+import com.example.ui.study.components.rememberMediaStoragePermissionController
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -65,6 +68,7 @@ fun StudyScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val hapticsEnabled by viewModel.hapticsEnabled.collectAsStateWithLifecycle()
     val showProgressBar by viewModel.showFieldProgressBar.collectAsStateWithLifecycle()
+    val mediaPermissionState = rememberMediaStoragePermissionController()
 
     LaunchedEffect(deckId) {
         viewModel.loadDeckStudySession(deckId, deckName)
@@ -169,13 +173,28 @@ fun StudyScreen(
                 }
 
                 is StudyUiState.Ready -> {
+                    val cardRequiresLocalMedia = androidx.compose.runtime.remember(
+                        state.card.noteId,
+                        state.card.fields
+                    ) {
+                        state.card.fields.any { field ->
+                            AnkiFieldMediaParser.parse(field.rawValue).requiresLocalMediaPermission
+                        }
+                    }
+
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
                             .widthIn(max = 560.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        MediaPermissionBanner(
+                            permissionState = mediaPermissionState,
+                            autoPromptWhenNeeded = true,
+                            requiresLocalMedia = cardRequiresLocalMedia
+                        )
+
                         SwipeFlashcardDeck(
                             cardKey = "${state.card.noteId}_${state.card.cardOrd}",
                             fields = state.orderedFields,
@@ -186,6 +205,7 @@ fun StudyScreen(
                             onNextField = viewModel::nextField,
                             onPreviousField = viewModel::previousField,
                             onEditClick = viewModel::openEditSheet,
+                            mediaPermissionGrantVersion = mediaPermissionState.grantVersion,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()

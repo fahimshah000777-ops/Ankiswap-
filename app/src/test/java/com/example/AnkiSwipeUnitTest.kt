@@ -5,6 +5,7 @@ import com.example.data.ankidroid.AnkiConnectionStatus
 import com.example.data.ankidroid.AnkiDeck
 import com.example.data.ankidroid.AnkiDroidRepository
 import com.example.data.ankidroid.AnkiField
+import com.example.data.ankidroid.AnkiFieldMediaParser
 import com.example.data.ankidroid.AnkiReviewRating
 import com.example.data.ankidroid.AnkiStudyCard
 import com.example.data.ankidroid.NoteUpdateResult
@@ -177,6 +178,85 @@ class AnkiSwipeUnitTest {
             assertEquals(listOf("飲む", "のむ", "to drink"), repo.lastUpdatedFields)
             assertEquals("飲む", updated.orderedFields[0].rawValue)
         }
+
+    @Test
+    fun `AnkiFieldMediaParser converts Anki sound and video tags to collection media HTML5 players`() {
+        val audioParsed = AnkiFieldMediaParser.parse("食べる [sound:taberu audio.mp3]")
+        assertTrue(audioParsed.requiresLocalMediaPermission)
+        assertTrue(audioParsed.hasMediaOrWebContent)
+        assertTrue(
+            audioParsed.htmlBody.contains(
+                """<audio controls autoplay src="file:///storage/emulated/0/AnkiDroid/collection.media/taberu%20audio.mp3"></audio>"""
+            )
+        )
+
+        listOf("mp4", "webm", "mkv", "mov").forEach { ext ->
+            val videoParsed = AnkiFieldMediaParser.parse("[sound:demo.$ext]")
+            assertTrue(videoParsed.requiresLocalMediaPermission)
+            assertTrue(
+                videoParsed.htmlBody.contains(
+                    """<video controls playsinline style="width:100%; border-radius:12px;" src="file:///storage/emulated/0/AnkiDroid/collection.media/demo.$ext"></video>"""
+                )
+            )
+        }
+    }
+
+    @Test
+    fun `AnkiFieldMediaParser rewrites relative image src to AnkiDroid collection media and keeps remote URLs`() {
+        val localImg = AnkiFieldMediaParser.parse("""<img src="kanji_01.jpg">""")
+        assertTrue(localImg.requiresLocalMediaPermission)
+        assertTrue(
+            localImg.htmlBody.contains(
+                """src="file:///storage/emulated/0/AnkiDroid/collection.media/kanji_01.jpg""""
+            )
+        )
+        assertTrue(localImg.htmlBody.contains("max-width:100%; height:auto;"))
+
+        val remoteImg = AnkiFieldMediaParser.parse("""<img src="https://cdn.example.com/pic.png">""")
+        assertFalse(remoteImg.requiresLocalMediaPermission)
+        assertTrue(remoteImg.htmlBody.contains("""src="https://cdn.example.com/pic.png""""))
+        assertTrue(remoteImg.htmlBody.contains("max-width:100%; height:auto;"))
+    }
+
+    @Test
+    fun `AnkiFieldMediaParser converts direct media URLs to HTML5 audio and video players`() {
+        val standaloneAudio = AnkiFieldMediaParser.parse("https://example.com/track.m4a?v=2")
+        assertFalse(standaloneAudio.requiresLocalMediaPermission)
+        assertEquals(null, standaloneAudio.directLoadUrl)
+        assertTrue(standaloneAudio.htmlBody.contains("""<audio controls"""))
+        assertTrue(standaloneAudio.htmlBody.contains("""src="https://example.com/track.m4a?v=2""""))
+
+        val inlineMedia = AnkiFieldMediaParser.parse(
+            "Listen: https://example.com/voice.ogg\nWatch: https://example.com/clip.webm"
+        )
+        assertTrue(inlineMedia.htmlBody.contains("""<audio controls"""))
+        assertTrue(inlineMedia.htmlBody.contains("""src="https://example.com/voice.ogg""""))
+        assertTrue(inlineMedia.htmlBody.contains("""<video controls playsinline"""))
+        assertTrue(inlineMedia.htmlBody.contains("""src="https://example.com/clip.webm""""))
+    }
+
+    @Test
+    fun `AnkiFieldMediaParser embeds YouTube links and resolves standalone webpage URLs`() {
+        listOf(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://youtu.be/dQw4w9WgXcQ",
+            "https://www.youtube.com/shorts/dQw4w9WgXcQ"
+        ).forEach { ytUrl ->
+            val ytParsed = AnkiFieldMediaParser.parse(ytUrl)
+            assertEquals(null, ytParsed.directLoadUrl)
+            assertTrue(ytParsed.htmlBody.contains("<iframe"))
+            assertTrue(ytParsed.htmlBody.contains("https://www.youtube.com/embed/dQw4w9WgXcQ"))
+        }
+
+        val webpageOnly = AnkiFieldMediaParser.parse("https://bunpro.jp/grammar_points/1")
+        assertEquals("https://bunpro.jp/grammar_points/1", webpageOnly.directLoadUrl)
+        assertTrue(webpageOnly.htmlBody.contains("<iframe"))
+
+        val mixedWebpage = AnkiFieldMediaParser.parse("Reference: https://jisho.org/word/taberu")
+        assertEquals(null, mixedWebpage.directLoadUrl)
+        assertTrue(mixedWebpage.htmlBody.contains("<iframe"))
+        assertTrue(mixedWebpage.htmlBody.contains("""src="https://jisho.org/word/taberu""""))
+    }
 
     private class FakeJvmAnkiRepository : AnkiDroidRepository {
         val submittedReviews = mutableListOf<Pair<Long, AnkiReviewRating>>()

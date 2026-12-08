@@ -15,9 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.SwipeLeft
 import androidx.compose.material.icons.rounded.SwipeRight
@@ -30,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,10 +45,7 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.data.ankidroid.AnkiField
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -66,6 +62,7 @@ fun SwipeFlashcardDeck(
     onNextField: () -> Unit,
     onPreviousField: () -> Unit,
     onEditClick: (() -> Unit)? = null,
+    mediaPermissionGrantVersion: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val currentField = fields.getOrNull(currentFieldIndex) ?: return
@@ -82,9 +79,12 @@ fun SwipeFlashcardDeck(
     var isAnimatingOut by remember { mutableStateOf(false) }
     var lastEntryDirection by remember { mutableIntStateOf(0) }
     var thresholdCrossedDuringDrag by remember { mutableStateOf(false) }
+    var totalDrag by remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(cardKey, currentFieldIndex) {
         isAnimatingOut = false
+        totalDrag = 0f
+        thresholdCrossedDuringDrag = false
         val startOffset = when (lastEntryDirection) {
             1 -> with(density) { 90.dp.toPx() }
             -1 -> with(density) { -90.dp.toPx() }
@@ -151,6 +151,19 @@ fun SwipeFlashcardDeck(
         }
     }
 
+    fun snapBackCard() {
+        if (isAnimatingOut) return
+        scope.launch {
+            offsetX.animateTo(
+                targetValue = 0f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMedium
+                )
+            )
+        }
+    }
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
@@ -169,6 +182,57 @@ fun SwipeFlashcardDeck(
             offsetX.value > 12f && canGoPrevious -> fields.getOrNull(currentFieldIndex - 1)
             canGoNext -> fields.getOrNull(currentFieldIndex + 1)
             else -> null
+        }
+
+        fun onDragStartShared() {
+            if (isAnimatingOut) return
+            thresholdCrossedDuringDrag = false
+            totalDrag = offsetX.value
+        }
+
+        fun onDragDeltaShared(dragAmount: Float) {
+            if (isAnimatingOut) return
+            val isTryingRightBeyondStart = !canGoPrevious && (totalDrag + dragAmount) > 0f
+            val isTryingLeftBeyondEnd = !canGoNext && (totalDrag + dragAmount) < 0f
+            val dampedDelta = if (isTryingRightBeyondStart || isTryingLeftBeyondEnd) {
+                dragAmount * 0.22f
+            } else {
+                dragAmount
+            }
+            totalDrag += dampedDelta
+
+            val crossedNow = abs(totalDrag) >= commitThresholdPx
+            if (crossedNow && !thresholdCrossedDuringDrag) {
+                thresholdCrossedDuringDrag = true
+                val dirAllowed = if (totalDrag < 0f) canGoNext else canGoPrevious
+                if (dirAllowed && hapticsEnabled) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+            } else if (!crossedNow) {
+                thresholdCrossedDuringDrag = false
+            }
+
+            scope.launch {
+                offsetX.snapTo(totalDrag)
+            }
+        }
+
+        fun onDragEndShared(velocityX: Float) {
+            if (isAnimatingOut) return
+            val currentX = offsetX.value
+            val isFling = abs(velocityX) > 850f &&
+                abs(currentX) > minFlingDragPx &&
+                sign(velocityX) == sign(currentX)
+
+            when {
+                (currentX <= -commitThresholdPx || (isFling && currentX < 0f)) -> {
+                    triggerSwipeNavigation(-1, cardWidthPx)
+                }
+                (currentX >= commitThresholdPx || (isFling && currentX > 0f)) -> {
+                    triggerSwipeNavigation(1, cardWidthPx)
+                }
+                else -> snapBackCard()
+            }
         }
 
         if (peekField != null) {
@@ -221,82 +285,21 @@ fun SwipeFlashcardDeck(
                     }
                     .pointerInput(cardKey, currentFieldIndex, canGoNext, canGoPrevious) {
                         val velocityTracker = VelocityTracker()
-                        var totalDrag = 0f
                         detectHorizontalDragGestures(
                             onDragStart = {
                                 velocityTracker.resetTracking()
-                                thresholdCrossedDuringDrag = false
-                                totalDrag = offsetX.value
+                                onDragStartShared()
                             },
                             onHorizontalDrag = { change, dragAmount ->
-                                if (isAnimatingOut) return@detectHorizontalDragGestures
                                 change.consume()
                                 velocityTracker.addPosition(change.uptimeMillis, change.position)
-
-                                val isTryingRightBeyondStart = !canGoPrevious && (totalDrag + dragAmount) > 0f
-                                val isTryingLeftBeyondEnd = !canGoNext && (totalDrag + dragAmount) < 0f
-                                val dampedDelta = if (isTryingRightBeyondStart || isTryingLeftBeyondEnd) {
-                                    dragAmount * 0.22f
-                                } else {
-                                    dragAmount
-                                }
-                                totalDrag += dampedDelta
-
-                                val crossedNow = abs(totalDrag) >= commitThresholdPx
-                                if (crossedNow && !thresholdCrossedDuringDrag) {
-                                    thresholdCrossedDuringDrag = true
-                                    val dirAllowed = if (totalDrag < 0f) canGoNext else canGoPrevious
-                                    if (dirAllowed && hapticsEnabled) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    }
-                                } else if (!crossedNow) {
-                                    thresholdCrossedDuringDrag = false
-                                }
-
-                                scope.launch {
-                                    offsetX.snapTo(totalDrag)
-                                }
+                                onDragDeltaShared(dragAmount)
                             },
                             onDragEnd = {
-                                if (isAnimatingOut) return@detectHorizontalDragGestures
-                                val velocityX = velocityTracker.calculateVelocity().x
-                                val currentX = offsetX.value
-                                val isFling = abs(velocityX) > 850f &&
-                                    abs(currentX) > minFlingDragPx &&
-                                    sign(velocityX) == sign(currentX)
-
-                                when {
-                                    (currentX <= -commitThresholdPx || (isFling && currentX < 0f)) -> {
-                                        triggerSwipeNavigation(-1, cardWidthPx)
-                                    }
-                                    (currentX >= commitThresholdPx || (isFling && currentX > 0f)) -> {
-                                        triggerSwipeNavigation(1, cardWidthPx)
-                                    }
-                                    else -> {
-                                        scope.launch {
-                                            offsetX.animateTo(
-                                                targetValue = 0f,
-                                                animationSpec = spring(
-                                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                                    stiffness = Spring.StiffnessMedium
-                                                )
-                                            )
-                                        }
-                                    }
-                                }
+                                onDragEndShared(velocityTracker.calculateVelocity().x)
                             },
                             onDragCancel = {
-                                if (!isAnimatingOut) {
-                                    scope.launch {
-                                        offsetX.animateTo(
-                                            targetValue = 0f,
-                                            animationSpec = spring(
-                                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                                stiffness = Spring.StiffnessMedium
-                                            )
-                                        )
-                                    }
-                                }
+                                snapBackCard()
                             }
                         )
                     },
@@ -325,8 +328,8 @@ fun SwipeFlashcardDeck(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(20.dp),
-                        verticalArrangement = Arrangement.SpaceBetween
+                            .padding(horizontal = 16.dp, vertical = 18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         SwipeCardHeader(
                             fieldName = currentField.name,
@@ -336,48 +339,20 @@ fun SwipeFlashcardDeck(
                             onEditClick = onEditClick
                         )
 
-                        val displayText = currentField.displayText.ifBlank { "(Empty field)" }
-                        val dynamicFontSize = when {
-                            displayText.length <= 10 -> 38.sp
-                            displayText.length <= 28 -> 30.sp
-                            displayText.length <= 70 -> 23.sp
-                            displayText.length <= 160 -> 19.sp
-                            else -> 16.sp
-                        }
-                        val dynamicLineHeight = when {
-                            displayText.length <= 10 -> 46.sp
-                            displayText.length <= 28 -> 38.sp
-                            displayText.length <= 70 -> 31.sp
-                            displayText.length <= 160 -> 26.sp
-                            else -> 23.sp
-                        }
-
-                        Box(
+                        RichFieldWebView(
+                            cardKey = cardKey,
+                            fieldIndex = currentFieldIndex,
+                            rawFieldValue = currentField.rawValue,
+                            isFirstField = currentFieldIndex == 0,
+                            mediaPermissionGrantVersion = mediaPermissionGrantVersion,
+                            onHorizontalDragStart = ::onDragStartShared,
+                            onHorizontalDrag = ::onDragDeltaShared,
+                            onHorizontalDragEnd = ::onDragEndShared,
+                            onHorizontalDragCancel = ::snapBackCard,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
-                                .padding(vertical = 12.dp)
-                                .verticalScroll(rememberScrollState()),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = displayText,
-                                style = MaterialTheme.typography.headlineMedium.copy(
-                                    fontSize = dynamicFontSize,
-                                    lineHeight = dynamicLineHeight,
-                                    fontWeight = if (currentFieldIndex == 0) FontWeight.SemiBold else FontWeight.Medium
-                                ),
-                                color = if (currentField.displayText.isBlank()) {
-                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("active_field_content")
-                            )
-                        }
+                        )
 
                         SwipeCardFooter(
                             modelName = modelName,

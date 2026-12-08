@@ -158,32 +158,51 @@ internal fun SwipeCardFooter(
             )
         }
 
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
+        Surface(
+            onClick = onNextClick,
+            enabled = canGoNext && !isAnimatingOut,
+            shape = RoundedCornerShape(16.dp),
+            color = if (canGoNext) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+            } else {
+                Color.Transparent
+            },
             modifier = Modifier
                 .weight(1f)
                 .padding(horizontal = 8.dp)
+                .minimumInteractiveComponentSize()
+                .testTag("reveal_next_field_tap_zone")
         ) {
-            Text(
-                text = modelName,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = when {
-                    canGoNext && canGoPrevious -> "Swipe left or right"
-                    canGoNext -> "Swipe left for next field"
-                    canGoPrevious -> "Swipe right for previous"
-                    else -> "Single field note"
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = if (canGoNext) "Reveal Next Field" else modelName,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (canGoNext) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = when {
+                        canGoNext && canGoPrevious -> "Swipe left or tap here • $modelName"
+                        canGoNext -> "Swipe left or tap to reveal"
+                        canGoPrevious -> "Swipe right for previous"
+                        else -> "Single field note"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
 
         FilledTonalIconButton(

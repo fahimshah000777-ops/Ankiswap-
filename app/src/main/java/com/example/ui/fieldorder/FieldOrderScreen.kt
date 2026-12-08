@@ -323,6 +323,7 @@ fun FieldOrderScreen(
                     }
 
                     uiState.isPreviewMode -> {
+                        val previewPermissionState = com.example.ui.study.components.rememberMediaStoragePermissionController()
                         Text(
                             text = "Swipe through this preview to verify your field sequence for ${uiState.selectedDeckName}.",
                             style = MaterialTheme.typography.bodyMedium,
@@ -337,6 +338,7 @@ fun FieldOrderScreen(
                             showProgressBar = true,
                             onNextField = viewModel::nextPreviewField,
                             onPreviousField = viewModel::previousPreviewField,
+                            mediaPermissionGrantVersion = previewPermissionState.grantVersion,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()

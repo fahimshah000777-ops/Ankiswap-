@@ -256,9 +256,59 @@ class AnkiSwipeUnitTest {
         assertEquals(null, mixedWebpage.directLoadUrl)
         assertTrue(mixedWebpage.htmlBody.contains("<iframe"))
         assertTrue(mixedWebpage.htmlBody.contains("""src="https://jisho.org/word/taberu""""))
+        assertTrue(mixedWebpage.htmlBody.contains("""class="web-link-card""""))
     }
 
-    private class FakeJvmAnkiRepository : AnkiDroidRepository {
+    @Test
+    fun `AnkiFieldMediaParser unwraps HTML containers around URLs and rewrites audio video HTML tags`() {
+        val wrappedUrl = AnkiFieldMediaParser.parse("""<div>https://bunpro.jp/grammar?a=1&amp;b=2</div><br>""")
+        assertEquals("https://bunpro.jp/grammar?a=1&b=2", wrappedUrl.directLoadUrl)
+
+        val wrappedAnchor = AnkiFieldMediaParser.parse("""<p><a href=https://example.com/page>Open</a></p>""")
+        assertEquals("https://example.com/page", wrappedAnchor.directLoadUrl)
+
+        val wwwUrl = AnkiFieldMediaParser.parse("See www.youtube.com/watch?v=dQw4w9WgXcQ")
+        assertTrue(wwwUrl.htmlBody.contains("https://www.youtube.com/embed/dQw4w9WgXcQ"))
+
+        val htmlMedia = AnkiFieldMediaParser.parse("""<audio src="voice.mp3"></audio><video src="clip.mp4"></video>""")
+        assertTrue(htmlMedia.requiresLocalMediaPermission)
+        assertTrue(htmlMedia.htmlBody.contains("file:///storage/emulated/0/AnkiDroid/collection.media/voice.mp3"))
+        assertTrue(htmlMedia.htmlBody.contains("file:///storage/emulated/0/AnkiDroid/collection.media/clip.mp4"))
+    }
+
+    @Test
+    fun `StudyViewModel retains audio-only, video-only, and image-only fields with blank displayText`() =
+        runTest(testDispatcher) {
+            val prefs = createTestPrefs(backgroundScope)
+            val mediaCard = AnkiStudyCard(
+                noteId = 300L,
+                cardOrd = 0,
+                deckId = 9L,
+                modelId = 20L,
+                modelName = "Media Vocab",
+                fields = listOf(
+                    AnkiField(0, "Word", "食べる", "食べる"),
+                    AnkiField(1, "Audio", "[sound:taberu.mp3]", ""),
+                    AnkiField(2, "Video", "[sound:taberu.mp4]", ""),
+                    AnkiField(3, "Image", """<img src="taberu.jpg">""", ""),
+                    AnkiField(4, "Link", "<div>https://jisho.org/word/taberu</div>", "https://jisho.org/word/taberu")
+                )
+            )
+            val repo = object : FakeJvmAnkiRepository() {
+                override suspend fun getNextDueCard(deckId: Long): Result<AnkiStudyCard?> =
+                    Result.success(mediaCard)
+            }
+            val vm = StudyViewModel(repo, prefs)
+            vm.loadDeckStudySession(9L, "Media Deck")
+            val ready = vm.uiState.filterIsInstance<StudyUiState.Ready>().first()
+
+            assertEquals(
+                listOf("Word", "Audio", "Video", "Image", "Link"),
+                ready.orderedFields.map { it.name }
+            )
+        }
+
+    private open class FakeJvmAnkiRepository : AnkiDroidRepository {
         val submittedReviews = mutableListOf<Pair<Long, AnkiReviewRating>>()
         var lastUpdatedFields: List<String>? = null
 
@@ -300,7 +350,7 @@ class AnkiSwipeUnitTest {
                 )
             )
 
-        override suspend fun getNextDueCard(deckId: Long): Result<AnkiStudyCard?> =
+        open override suspend fun getNextDueCard(deckId: Long): Result<AnkiStudyCard?> =
             Result.success(cards.firstOrNull { it.deckId == deckId })
 
         override suspend fun getDueCards(deckId: Long, limit: Int): Result<List<AnkiStudyCard>> =

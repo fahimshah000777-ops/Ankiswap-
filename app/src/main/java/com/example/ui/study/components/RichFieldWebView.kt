@@ -12,6 +12,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -201,6 +202,7 @@ fun RichFieldWebView(
     modifier: Modifier = Modifier
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val surfaceColorInt = colorScheme.surface.toArgb()
     val surfaceHex = colorScheme.surface.toHexString()
     val textHex = colorScheme.onSurface.toHexString()
     val secondaryTextHex = colorScheme.onSurfaceVariant.toHexString()
@@ -228,6 +230,7 @@ fun RichFieldWebView(
     val latestDrag by rememberUpdatedState(onHorizontalDrag)
     val latestDragEnd by rememberUpdatedState(onHorizontalDragEnd)
     val latestDragCancel by rememberUpdatedState(onHorizontalDragCancel)
+    val latestParsed by rememberUpdatedState(parsed)
 
     var isLoadingPage by remember { mutableStateOf(false) }
     var canGoBackInWebView by remember { mutableStateOf(false) }
@@ -273,7 +276,9 @@ fun RichFieldWebView(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
-                    setBackgroundColor(AndroidColor.TRANSPARENT)
+                    setBackgroundColor(surfaceColorInt)
+                    isFocusable = true
+                    isFocusableInTouchMode = true
                     isVerticalScrollBarEnabled = true
                     isHorizontalScrollBarEnabled = false
                     overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
@@ -285,8 +290,8 @@ fun RichFieldWebView(
                         allowFileAccess = true
                         allowContentAccess = true
                         mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                        loadWithOverviewMode = true
-                        useWideViewPort = true
+                        loadWithOverviewMode = false
+                        useWideViewPort = false
                         builtInZoomControls = false
                         displayZoomControls = false
                         setSupportZoom(false)
@@ -330,6 +335,29 @@ fun RichFieldWebView(
                             canGoBackInWebView = view?.canGoBack() == true
                         }
 
+                        override fun onReceivedError(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                            error: WebResourceError?
+                        ) {
+                            super.onReceivedError(view, request, error)
+                            if (request?.isForMainFrame == true) {
+                                isLoadingPage = false
+                                val currentParsed = latestParsed
+                                if (currentParsed.directLoadUrl != null && view != null) {
+                                    view.settings.useWideViewPort = false
+                                    view.settings.loadWithOverviewMode = false
+                                    view.loadDataWithBaseURL(
+                                        "https://localhost/",
+                                        currentParsed.fullHtmlDocument,
+                                        "text/html",
+                                        "UTF-8",
+                                        null
+                                    )
+                                }
+                            }
+                        }
+
                         override fun shouldOverrideUrlLoading(
                             view: WebView?,
                             request: WebResourceRequest?
@@ -337,6 +365,10 @@ fun RichFieldWebView(
                             val targetUri = request?.url ?: return false
                             val scheme = targetUri.scheme?.lowercase()
                             return if (scheme == "http" || scheme == "https" || scheme == "file") {
+                                view?.settings?.apply {
+                                    useWideViewPort = scheme == "http" || scheme == "https"
+                                    loadWithOverviewMode = scheme == "http" || scheme == "https"
+                                }
                                 false // Keep navigation inside the study card WebView
                             } else {
                                 runCatching {
@@ -351,6 +383,7 @@ fun RichFieldWebView(
                 }
             },
             update = { webView ->
+                webView.setBackgroundColor(surfaceColorInt)
                 webView.onHorizontalDragStart = { latestDragStart() }
                 webView.onHorizontalDrag = { dx -> latestDrag(dx) }
                 webView.onHorizontalDragEnd = { velX -> latestDragEnd(velX) }
@@ -466,12 +499,16 @@ private fun loadParsedContent(webView: WebView, parsed: ParsedFieldContent) {
     webView.clearHistory()
     val directUrl = parsed.directLoadUrl
     if (directUrl != null) {
+        webView.settings.useWideViewPort = true
+        webView.settings.loadWithOverviewMode = true
         webView.loadUrl(directUrl)
     } else {
-        val baseUrl = if (parsed.requiresLocalMediaPermission) {
-            AnkiFieldMediaParser.ANKI_MEDIA_BASE_URL
-        } else {
-            "https://localhost/"
+        webView.settings.useWideViewPort = false
+        webView.settings.loadWithOverviewMode = false
+        val baseUrl = when {
+            parsed.requiresLocalMediaPermission -> AnkiFieldMediaParser.ANKI_MEDIA_BASE_URL
+            parsed.hasEmbeddedIframe -> "https://www.youtube-nocookie.com/"
+            else -> "https://localhost/"
         }
         webView.loadDataWithBaseURL(
             baseUrl,

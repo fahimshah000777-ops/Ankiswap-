@@ -7,6 +7,7 @@ import com.example.data.ankidroid.AnkiConnectionStatus
 import com.example.data.ankidroid.AnkiDeck
 import com.example.data.ankidroid.AnkiDroidRepository
 import com.example.data.ankidroid.AnkiField
+import com.example.data.ankidroid.AnkiFieldMediaParser
 import com.example.data.ankidroid.AnkiStudyCard
 import com.example.data.preferences.AppPreferencesRepository
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,7 +35,7 @@ data class FieldOrderUiState(
             val card = previewCard
             return if (card != null) {
                 val synthetic = card.orderedFields(workingOrder)
-                synthetic.filter { it.displayText.isNotBlank() }.ifEmpty { synthetic }
+                synthetic.filter { AnkiFieldMediaParser.hasRenderableContent(it.rawValue) }.ifEmpty { synthetic }
             } else {
                 workingOrder.mapIndexed { index, name ->
                     AnkiField(

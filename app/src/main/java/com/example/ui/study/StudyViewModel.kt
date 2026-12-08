@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.ankidroid.AnkiDroidRepository
+import com.example.data.ankidroid.AnkiFieldMediaParser
 import com.example.data.ankidroid.AnkiReviewRating
 import com.example.data.ankidroid.AnkiStudyCard
 import com.example.data.ankidroid.NoteUpdateResult
@@ -264,7 +265,7 @@ class StudyViewModel(
         card: AnkiStudyCard,
         customOrder: List<String>
     ) = card.orderedFields(customOrder).let { ordered ->
-        val nonEmpty = ordered.filter { it.displayText.isNotBlank() }
+        val nonEmpty = ordered.filter { AnkiFieldMediaParser.hasRenderableContent(it.rawValue) }
         nonEmpty.ifEmpty { ordered }
     }
 

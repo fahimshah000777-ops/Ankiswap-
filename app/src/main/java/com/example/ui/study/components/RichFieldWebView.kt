@@ -11,6 +11,7 @@ import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -20,15 +21,21 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -38,6 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,13 +56,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ankidroid.AnkiFieldMediaParser
 import com.example.data.ankidroid.ParsedFieldContent
 import kotlin.math.abs
@@ -199,7 +211,8 @@ fun RichFieldWebView(
     onHorizontalDrag: (Float) -> Unit,
     onHorizontalDragEnd: (Float) -> Unit,
     onHorizontalDragCancel: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 18.dp
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val surfaceColorInt = colorScheme.surface.toArgb()
@@ -241,8 +254,21 @@ fun RichFieldWebView(
         mutableStateOf<WebChromeClient.CustomViewCallback?>(null)
     }
 
+    val context = LocalContext.current
+    val oggAudioPlayer = remember(context) { OggAudioPlayer(context) }
+    val oggPlaybackState by oggAudioPlayer.playbackState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(cardKey, fieldIndex, parsed.oggAudioSources, mediaPermissionGrantVersion) {
+        if (parsed.oggAudioSources.isNotEmpty()) {
+            oggAudioPlayer.playSources(parsed.oggAudioSources)
+        } else {
+            oggAudioPlayer.stopAndRelease()
+        }
+    }
+
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
         webViewRef?.onPause()
+        oggAudioPlayer.stopAndRelease()
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         webViewRef?.onResume()
@@ -250,6 +276,7 @@ fun RichFieldWebView(
 
     DisposableEffect(Unit) {
         onDispose {
+            oggAudioPlayer.stopAndRelease()
             fullscreenCustomViewCallback?.onCustomViewHidden()
             fullscreenCustomViewCallback = null
             fullscreenVideoView = null
@@ -262,12 +289,18 @@ fun RichFieldWebView(
         }
     }
 
-    Box(
+    Column(
         modifier = modifier
             .fillMaxSize()
-            .clip(RoundedCornerShape(18.dp))
-            .testTag("active_field_content")
+            .testTag("active_field_content"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(cornerRadius))
+        ) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { context ->
@@ -303,6 +336,18 @@ fun RichFieldWebView(
                     this@apply.onHorizontalDragCancel = { latestDragCancel() }
 
                     webChromeClient = object : WebChromeClient() {
+                        override fun onPermissionRequest(request: PermissionRequest?) {
+                            if (request == null) return
+                            val protectedMedia = request.resources
+                                .filter { it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID }
+                                .toTypedArray()
+                            if (protectedMedia.isNotEmpty()) {
+                                request.grant(protectedMedia)
+                            } else {
+                                request.deny()
+                            }
+                        }
+
                         override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
                             if (view == null) {
                                 callback?.onCustomViewHidden()
@@ -333,6 +378,9 @@ fun RichFieldWebView(
                             super.onPageFinished(view, url)
                             isLoadingPage = false
                             canGoBackInWebView = view?.canGoBack() == true
+                            if (url != null && url != "about:blank") {
+                                view?.evaluateJavascript(AnkiFieldMediaParser.AUTO_PLAY_JS_SNIPPET, null)
+                            }
                         }
 
                         override fun onReceivedError(
@@ -463,6 +511,77 @@ fun RichFieldWebView(
                 }
             }
         }
+        }
+
+        if (parsed.oggAudioSources.isNotEmpty()) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column {
+                            Text(
+                                text = when {
+                                    oggPlaybackState.isPlaying -> "Playing ${oggPlaybackState.currentFileName ?: "audio"}..."
+                                    oggPlaybackState.isPreparing -> "Loading ${oggPlaybackState.currentFileName ?: "audio"}..."
+                                    else -> oggPlaybackState.currentFileName ?: parsed.oggAudioSources.first().displayName
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val err = oggPlaybackState.errorMessage
+                            if (!err.isNullOrBlank()) {
+                                Text(
+                                    text = err,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    FilledTonalButton(
+                        onClick = { oggAudioPlayer.replay() },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("replay_ogg_audio_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Replay,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Replay Audio")
+                    }
+                }
+            }
+        }
     }
 
     val activeFullscreenView = fullscreenVideoView
@@ -496,6 +615,7 @@ fun RichFieldWebView(
 }
 
 private fun loadParsedContent(webView: WebView, parsed: ParsedFieldContent) {
+    webView.settings.mediaPlaybackRequiresUserGesture = false
     webView.clearHistory()
     val directUrl = parsed.directLoadUrl
     if (directUrl != null) {

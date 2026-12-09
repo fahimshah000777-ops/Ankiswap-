@@ -1,5 +1,14 @@
 package com.example.ui.study
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -7,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,6 +28,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
@@ -33,17 +44,23 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -68,7 +85,40 @@ fun StudyScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val hapticsEnabled by viewModel.hapticsEnabled.collectAsStateWithLifecycle()
     val showProgressBar by viewModel.showFieldProgressBar.collectAsStateWithLifecycle()
+    val isFullScreen by viewModel.isFullScreen.collectAsStateWithLifecycle()
     val mediaPermissionState = rememberMediaStoragePermissionController()
+
+    val activeFullScreen = isFullScreen && uiState is StudyUiState.Ready
+
+    BackHandler(enabled = activeFullScreen) {
+        viewModel.setFullScreen(false)
+    }
+
+    val view = LocalView.current
+    val activityWindow = remember(view) { view.context.findActivity()?.window }
+
+    DisposableEffect(activityWindow, activeFullScreen) {
+        val controller = activityWindow?.let { WindowCompat.getInsetsController(it, view) }
+        if (controller != null) {
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            if (activeFullScreen) {
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+        onDispose { }
+    }
+
+    DisposableEffect(activityWindow) {
+        onDispose {
+            activityWindow?.let { window ->
+                WindowCompat.getInsetsController(window, view)
+                    .show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
 
     LaunchedEffect(deckId) {
         viewModel.loadDeckStudySession(deckId, deckName)
@@ -79,82 +129,109 @@ fun StudyScreen(
     }
 
     Scaffold(
-        contentWindowInsets = WindowInsets.safeDrawing,
+        contentWindowInsets = if (activeFullScreen) WindowInsets.displayCutout else WindowInsets.safeDrawing,
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
-                ),
-                navigationIcon = {
-                    IconButton(
-                        onClick = onNavigateBack,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("study_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back to decks"
-                        )
-                    }
-                },
-                title = {
-                    val titleText = when (val state = uiState) {
-                        is StudyUiState.Ready -> state.deckName
-                        is StudyUiState.Empty -> state.deckName
-                        else -> deckName
-                    }
-                    Column {
-                        Text(
-                            text = titleText,
-                            style = MaterialTheme.typography.titleLarge,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        val ready = uiState as? StudyUiState.Ready
-                        if (ready?.remainingDueCount != null) {
+            AnimatedVisibility(
+                visible = !activeFullScreen,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background
+                    ),
+                    navigationIcon = {
+                        IconButton(
+                            onClick = onNavigateBack,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("study_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Back to decks"
+                            )
+                        }
+                    },
+                    title = {
+                        val titleText = when (val state = uiState) {
+                            is StudyUiState.Ready -> state.deckName
+                            is StudyUiState.Empty -> state.deckName
+                            else -> deckName
+                        }
+                        Column {
                             Text(
-                                text = "${ready.remainingDueCount} due in deck",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = titleText,
+                                style = MaterialTheme.typography.titleLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val ready = uiState as? StudyUiState.Ready
+                            if (ready?.remainingDueCount != null) {
+                                Text(
+                                    text = "${ready.remainingDueCount} due in deck",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    },
+                    actions = {
+                        if (uiState is StudyUiState.Ready) {
+                            IconButton(
+                                onClick = { viewModel.setFullScreen(true) },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("study_fullscreen_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Fullscreen,
+                                    contentDescription = "Enter full screen view"
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = { onOpenFieldOrder(deckId, deckName) },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("study_field_order_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = "Customize field order"
+                            )
+                        }
+                        IconButton(
+                            onClick = { viewModel.reloadCurrentDeck() },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("study_refresh_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Refresh due cards"
                             )
                         }
                     }
-                },
-                actions = {
-                    IconButton(
-                        onClick = { onOpenFieldOrder(deckId, deckName) },
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("study_field_order_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Tune,
-                            contentDescription = "Customize field order"
-                        )
-                    }
-                    IconButton(
-                        onClick = { viewModel.reloadCurrentDeck() },
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("study_refresh_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Refresh due cards"
-                        )
-                    }
-                }
-            )
+                )
+            }
         }
     ) { innerPadding ->
-        Box(
-            modifier = Modifier
+        val contentModifier = if (activeFullScreen) {
+            Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        } else {
+            Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 12.dp),
+                .padding(horizontal = 20.dp, vertical = 12.dp)
+        }
+
+        Box(
+            modifier = contentModifier,
             contentAlignment = Alignment.Center
         ) {
             when (val state = uiState) {
@@ -182,12 +259,18 @@ fun StudyScreen(
                         }
                     }
 
-                    Column(
-                        modifier = Modifier
+                    val columnModifier = if (activeFullScreen) {
+                        Modifier.fillMaxSize()
+                    } else {
+                        Modifier
                             .fillMaxSize()
-                            .widthIn(max = 560.dp),
+                            .widthIn(max = 560.dp)
+                    }
+
+                    Column(
+                        modifier = columnModifier,
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        verticalArrangement = Arrangement.spacedBy(if (activeFullScreen) 4.dp else 12.dp)
                     ) {
                         MediaPermissionBanner(
                             permissionState = mediaPermissionState,
@@ -205,21 +288,32 @@ fun StudyScreen(
                             onNextField = viewModel::nextField,
                             onPreviousField = viewModel::previousField,
                             onEditClick = viewModel::openEditSheet,
+                            isFullScreen = activeFullScreen,
+                            onToggleFullScreen = viewModel::toggleFullScreen,
+                            againInterval = state.card.againInterval,
+                            goodInterval = state.card.goodInterval,
+                            isSubmittingReview = state.isSubmittingReview,
+                            submittingRating = state.submittingRating,
+                            submissionError = state.submissionError,
+                            onAgainClick = { viewModel.submitReview(AnkiReviewRating.AGAIN) },
+                            onGoodClick = { viewModel.submitReview(AnkiReviewRating.GOOD) },
                             mediaPermissionGrantVersion = mediaPermissionState.grantVersion,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
                         )
 
-                        ReviewActionBar(
-                            againInterval = state.card.againInterval,
-                            goodInterval = state.card.goodInterval,
-                            isSubmitting = state.isSubmittingReview,
-                            submittingRating = state.submittingRating,
-                            submissionError = state.submissionError,
-                            onAgainClick = { viewModel.submitReview(AnkiReviewRating.AGAIN) },
-                            onGoodClick = { viewModel.submitReview(AnkiReviewRating.GOOD) }
-                        )
+                        if (!activeFullScreen) {
+                            ReviewActionBar(
+                                againInterval = state.card.againInterval,
+                                goodInterval = state.card.goodInterval,
+                                isSubmitting = state.isSubmittingReview,
+                                submittingRating = state.submittingRating,
+                                submissionError = state.submissionError,
+                                onAgainClick = { viewModel.submitReview(AnkiReviewRating.AGAIN) },
+                                onGoodClick = { viewModel.submitReview(AnkiReviewRating.GOOD) }
+                            )
+                        }
                     }
 
                     if (state.isEditingSheetOpen) {
@@ -296,4 +390,10 @@ fun StudyScreen(
             }
         }
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

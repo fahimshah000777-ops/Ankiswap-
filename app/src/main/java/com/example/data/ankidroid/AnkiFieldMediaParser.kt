@@ -3,6 +3,12 @@ package com.example.data.ankidroid
 import java.net.URI
 import java.net.URLEncoder
 
+data class OggAudioSource(
+    val displayName: String,
+    val uriOrPath: String,
+    val isLocalFile: Boolean
+)
+
 data class ParsedFieldContent(
     val rawInput: String,
     val htmlBody: String,
@@ -11,15 +17,45 @@ data class ParsedFieldContent(
     val requiresLocalMediaPermission: Boolean = false,
     val hasMediaOrWebContent: Boolean = false,
     val hasEmbeddedIframe: Boolean = false,
+    val oggAudioSources: List<OggAudioSource> = emptyList(),
     val isEmpty: Boolean = false
 )
 
 object AnkiFieldMediaParser {
-    const val ANKI_MEDIA_BASE_URL = "file:///storage/emulated/0/AnkiDroid/collection.media/"
+    const val ANKI_MEDIA_DIR_PATH = "/storage/emulated/0/AnkiDroid/collection.media/"
+    const val ANKI_MEDIA_BASE_URL = "file://$ANKI_MEDIA_DIR_PATH"
 
-    private val DIRECT_AUDIO_URL_EXTENSIONS = setOf("mp3", "wav", "ogg", "m4a")
+    private val DIRECT_AUDIO_URL_EXTENSIONS = setOf("mp3", "wav", "ogg", "m4a", "opus")
+    private val OGG_AUDIO_EXTENSIONS = setOf("ogg", "opus")
     private val VIDEO_EXTENSIONS = setOf("mp4", "webm", "mkv", "mov", "m4v", "3gp", "avi")
     private val DIRECT_VIDEO_URL_EXTENSIONS = setOf("mp4", "webm")
+
+    val AUTO_PLAY_JS_SNIPPET = """
+        (function() {
+            try {
+                var media = document.querySelectorAll('audio, video');
+                for (var i = 0; i < media.length; i++) {
+                    var el = media[i];
+                    var sourceEl = el.querySelector('source');
+                    var sourceSrc = sourceEl ? (sourceEl.getAttribute('src') || '') : '';
+                    var resolved = (el.currentSrc || el.getAttribute('src') || sourceSrc || '')
+                        .toLowerCase().split('?')[0].split('#')[0];
+                    if (resolved.endsWith('.ogg') || resolved.endsWith('.opus')) {
+                        continue;
+                    }
+                    el.autoplay = true;
+                    if (el.tagName === 'VIDEO') {
+                        el.setAttribute('playsinline', '');
+                        el.playsInline = true;
+                    }
+                    var playPromise = el.play();
+                    if (playPromise && typeof playPromise.catch === 'function') {
+                        playPromise.catch(function() {});
+                    }
+                }
+            } catch (e) {}
+        })();
+    """.trimIndent()
 
     private val soundTagRegex = Regex("""\[sound:([^\]]+)]""", RegexOption.IGNORE_CASE)
     private val imgTagRegex = Regex("""(?is)<img\b([^>]*)>""")
@@ -90,7 +126,19 @@ object AnkiFieldMediaParser {
 
             when {
                 urlExt in DIRECT_AUDIO_URL_EXTENSIONS -> {
-                    val audioHtml = buildRemoteAudioHtml(normalizedUrl)
+                    val isOgg = urlExt in OGG_AUDIO_EXTENSIONS
+                    val audioHtml = buildRemoteAudioHtml(normalizedUrl, autoplay = !isOgg)
+                    val oggSources = if (isOgg) {
+                        listOf(
+                            OggAudioSource(
+                                displayName = normalizedUrl.substringAfterLast('/').substringBefore('?').ifBlank { "audio.$urlExt" },
+                                uriOrPath = normalizedUrl,
+                                isLocalFile = false
+                            )
+                        )
+                    } else {
+                        emptyList()
+                    }
                     return ParsedFieldContent(
                         rawInput = rawField,
                         htmlBody = audioHtml,
@@ -107,7 +155,8 @@ object AnkiFieldMediaParser {
                         ),
                         directLoadUrl = null,
                         requiresLocalMediaPermission = false,
-                        hasMediaOrWebContent = true
+                        hasMediaOrWebContent = true,
+                        oggAudioSources = oggSources
                     )
                 }
 
@@ -189,6 +238,30 @@ object AnkiFieldMediaParser {
         var hasMediaOrWeb = false
         var hasEmbeddedWebpage = false
         var hasEmbeddedIframe = false
+        val oggSources = linkedMapOf<String, OggAudioSource>()
+        val localDirBase = mediaBaseUrl.removePrefix("file://").let {
+            if (it.endsWith("/")) it else "$it/"
+        }
+
+        fun recordOggIfApplicable(rawRef: String, isLocal: Boolean) {
+            val ext = extractUrlExtension(rawRef)
+            if (ext !in OGG_AUDIO_EXTENSIONS) return
+            val cleaned = decodeBasicHtmlEntities(rawRef).trim()
+            val targetPathOrUri = if (isLocal) {
+                localDirBase + cleaned.trimStart('/')
+            } else {
+                cleaned
+            }
+            val displayName = cleaned.substringAfterLast('/').substringBefore('?').ifBlank { "audio.$ext" }
+            oggSources.putIfAbsent(
+                targetPathOrUri,
+                OggAudioSource(
+                    displayName = displayName,
+                    uriOrPath = targetPathOrUri,
+                    isLocalFile = isLocal
+                )
+            )
+        }
 
         // 1. Rewrite relative <img src="..."> tags to local AnkiDroid collection.media + responsive styling
         var processed = imgTagRegex.replace(rawField) { match ->
@@ -198,8 +271,10 @@ object AnkiFieldMediaParser {
                 attrs = attrs,
                 mediaBaseUrl = mediaBaseUrl,
                 defaultStyle = "max-width:100%; height:auto;",
-                ensureControls = false
-            ) { usedLocal ->
+                ensureControls = false,
+                ensureAutoplay = false,
+                ensurePlaysInline = false
+            ) { usedLocal, _ ->
                 if (usedLocal) requiresLocalMedia = true
             }
             "<img$rewrittenAttrs>"
@@ -211,13 +286,20 @@ object AnkiFieldMediaParser {
             val tagName = match.groupValues[1].lowercase()
             val attrs = match.groupValues[2]
             val defaultStyle = if (tagName == "video") "width:100%; border-radius:12px;" else "width:100%;"
+            val srcPreview = extractSrcValue(attrs)
+            val isOggTag = srcPreview != null && extractUrlExtension(srcPreview) in OGG_AUDIO_EXTENSIONS
             val rewrittenAttrs = rewriteTagSrcAttributes(
                 attrs = attrs,
                 mediaBaseUrl = mediaBaseUrl,
                 defaultStyle = if (tagName == "source") null else defaultStyle,
-                ensureControls = tagName == "audio" || tagName == "video"
-            ) { usedLocal ->
+                ensureControls = tagName == "audio" || tagName == "video",
+                ensureAutoplay = (tagName == "audio" && !isOggTag) || tagName == "video",
+                ensurePlaysInline = tagName == "video"
+            ) { usedLocal, rawSrc ->
                 if (usedLocal) requiresLocalMedia = true
+                if (!rawSrc.isNullOrBlank()) {
+                    recordOggIfApplicable(rawSrc, usedLocal)
+                }
             }
             "<$tagName$rewrittenAttrs>"
         }
@@ -232,11 +314,27 @@ object AnkiFieldMediaParser {
             }
             val resolvedSrc = if (isRemoteOrUri) mediaRef else buildLocalMediaUrl(mediaBaseUrl, mediaRef)
             val ext = extractUrlExtension(mediaRef)
+            val isOgg = ext in OGG_AUDIO_EXTENSIONS
+            if (isOgg) {
+                val isLocalFile = !isRemoteOrUri || mediaRef.startsWith("file://", ignoreCase = true)
+                val normalizedPathOrUri = if (mediaRef.startsWith("file://", ignoreCase = true)) {
+                    mediaRef.removePrefix("file://")
+                } else {
+                    mediaRef
+                }
+                recordOggIfApplicable(normalizedPathOrUri, !isRemoteOrUri)
+            }
             val displayFilename = escapeHtmlText(mediaRef.substringAfterLast('/'))
-            if (ext in VIDEO_EXTENSIONS) {
-                """<div class="media-player-card"><div class="media-label">$displayFilename</div><video controls playsinline style="width:100%; border-radius:12px;" src="${escapeHtmlAttr(resolvedSrc)}"></video></div>"""
-            } else {
-                """<div class="media-player-card"><div class="media-label">$displayFilename</div><audio controls autoplay src="${escapeHtmlAttr(resolvedSrc)}"></audio></div>"""
+            when {
+                ext in VIDEO_EXTENSIONS -> {
+                    """<div class="media-player-card"><div class="media-label">$displayFilename</div><video controls autoplay playsinline style="width:100%; border-radius:12px;" src="${escapeHtmlAttr(resolvedSrc)}"></video></div>"""
+                }
+                isOgg -> {
+                    """<div class="media-player-card"><div class="media-label">$displayFilename</div><audio controls src="${escapeHtmlAttr(resolvedSrc)}"></audio></div>"""
+                }
+                else -> {
+                    """<div class="media-player-card"><div class="media-label">$displayFilename</div><audio controls autoplay src="${escapeHtmlAttr(resolvedSrc)}"></audio></div>"""
+                }
             }
         }
 
@@ -255,7 +353,11 @@ object AnkiFieldMediaParser {
             val ytId = extractYouTubeVideoId(normalizedHref)
             hasMediaOrWeb = true
             when {
-                ext in DIRECT_AUDIO_URL_EXTENSIONS -> buildRemoteAudioHtml(normalizedHref)
+                ext in DIRECT_AUDIO_URL_EXTENSIONS -> {
+                    val isOgg = ext in OGG_AUDIO_EXTENSIONS
+                    if (isOgg) recordOggIfApplicable(normalizedHref, isLocal = false)
+                    buildRemoteAudioHtml(normalizedHref, autoplay = !isOgg)
+                }
                 ext in DIRECT_VIDEO_URL_EXTENSIONS -> buildRemoteVideoHtml(normalizedHref)
                 ytId != null -> {
                     hasEmbeddedWebpage = true
@@ -282,7 +384,11 @@ object AnkiFieldMediaParser {
             val ytId = extractYouTubeVideoId(normalizedUrl)
             hasMediaOrWeb = true
             val replacement = when {
-                ext in DIRECT_AUDIO_URL_EXTENSIONS -> buildRemoteAudioHtml(normalizedUrl)
+                ext in DIRECT_AUDIO_URL_EXTENSIONS -> {
+                    val isOgg = ext in OGG_AUDIO_EXTENSIONS
+                    if (isOgg) recordOggIfApplicable(normalizedUrl, isLocal = false)
+                    buildRemoteAudioHtml(normalizedUrl, autoplay = !isOgg)
+                }
                 ext in DIRECT_VIDEO_URL_EXTENSIONS -> buildRemoteVideoHtml(normalizedUrl)
                 ytId != null -> {
                     hasEmbeddedWebpage = true
@@ -337,6 +443,7 @@ object AnkiFieldMediaParser {
             requiresLocalMediaPermission = requiresLocalMedia,
             hasMediaOrWebContent = hasMediaOrWeb,
             hasEmbeddedIframe = hasEmbeddedIframe,
+            oggAudioSources = oggSources.values.toList(),
             isEmpty = false
         )
     }
@@ -422,56 +529,80 @@ object AnkiFieldMediaParser {
         }
     }
 
+    private fun extractSrcValue(attrs: String): String? {
+        quotedSrcRegex.find(attrs)?.let { return it.groupValues[2].trim() }
+        unquotedSrcRegex.find(attrs)?.let { return it.groupValues[1].trim() }
+        return null
+    }
+
     private fun rewriteTagSrcAttributes(
         attrs: String,
         mediaBaseUrl: String,
         defaultStyle: String?,
         ensureControls: Boolean,
-        onLocalUsed: (Boolean) -> Unit
+        ensureAutoplay: Boolean,
+        ensurePlaysInline: Boolean,
+        onLocalUsed: (Boolean, String?) -> Unit
     ): String {
         var updatedAttrs = attrs
         var foundSrc = false
+        var rawSrcCaptured: String? = null
+        var usedLocal = false
 
         val quotedMatch = quotedSrcRegex.find(updatedAttrs)
         if (quotedMatch != null) {
             foundSrc = true
             val quote = quotedMatch.groupValues[1]
             val rawSrc = quotedMatch.groupValues[2].trim()
+            rawSrcCaptured = rawSrc
             if (!isAbsoluteOrSpecialUri(rawSrc) && !rawSrc.startsWith("//")) {
-                onLocalUsed(true)
+                usedLocal = true
                 val resolved = buildLocalMediaUrl(mediaBaseUrl, rawSrc)
                 updatedAttrs = updatedAttrs.replaceRange(
                     quotedMatch.range,
                     "src=$quote${escapeHtmlAttr(resolved)}$quote"
                 )
+            } else if (rawSrc.startsWith("file://", ignoreCase = true)) {
+                usedLocal = true
             }
         } else {
             val unquotedMatch = unquotedSrcRegex.find(updatedAttrs)
             if (unquotedMatch != null) {
                 foundSrc = true
                 val rawSrc = unquotedMatch.groupValues[1].trim()
+                rawSrcCaptured = rawSrc
                 if (!isAbsoluteOrSpecialUri(rawSrc) && !rawSrc.startsWith("//")) {
-                    onLocalUsed(true)
+                    usedLocal = true
                     val resolved = buildLocalMediaUrl(mediaBaseUrl, rawSrc)
                     updatedAttrs = updatedAttrs.replaceRange(
                         unquotedMatch.range,
                         "src=\"${escapeHtmlAttr(resolved)}\""
                     )
+                } else if (rawSrc.startsWith("file://", ignoreCase = true)) {
+                    usedLocal = true
                 }
             }
         }
 
         if (!foundSrc) {
-            onLocalUsed(false)
+            onLocalUsed(false, null)
+        } else {
+            onLocalUsed(usedLocal, rawSrcCaptured)
         }
 
-        if (ensureControls && !Regex("""(?i)\bcontrols\b""").containsMatchIn(updatedAttrs)) {
-            updatedAttrs = if (updatedAttrs.endsWith("/")) {
-                updatedAttrs.dropLast(1).trimEnd() + " controls /"
-            } else {
-                updatedAttrs.trimEnd() + " controls"
+        fun appendBooleanAttr(attrName: String) {
+            if (!Regex("""(?i)\b$attrName\b""").containsMatchIn(updatedAttrs)) {
+                updatedAttrs = if (updatedAttrs.endsWith("/")) {
+                    updatedAttrs.dropLast(1).trimEnd() + " $attrName /"
+                } else {
+                    updatedAttrs.trimEnd() + " $attrName"
+                }
             }
         }
+
+        if (ensureControls) appendBooleanAttr("controls")
+        if (ensureAutoplay) appendBooleanAttr("autoplay")
+        if (ensurePlaysInline) appendBooleanAttr("playsinline")
 
         if (defaultStyle != null) {
             val styleMatch = quotedStyleRegex.find(updatedAttrs)
@@ -540,18 +671,19 @@ object AnkiFieldMediaParser {
         return url.substring(0, end) to url.substring(end)
     }
 
-    private fun buildRemoteAudioHtml(url: String): String {
+    private fun buildRemoteAudioHtml(url: String, autoplay: Boolean = true): String {
         val label = escapeHtmlText(url.substringAfterLast('/').substringBefore('?').ifBlank { url })
-        return """<div class="media-player-card"><div class="media-label">$label</div><audio controls style="width:100%;" src="${escapeHtmlAttr(url)}"></audio></div>"""
+        val autoplayAttr = if (autoplay) " autoplay" else ""
+        return """<div class="media-player-card"><div class="media-label">$label</div><audio controls$autoplayAttr style="width:100%;" src="${escapeHtmlAttr(url)}"></audio></div>"""
     }
 
     private fun buildRemoteVideoHtml(url: String): String {
         val label = escapeHtmlText(url.substringAfterLast('/').substringBefore('?').ifBlank { url })
-        return """<div class="media-player-card"><div class="media-label">$label</div><video controls playsinline style="width:100%; border-radius:12px;" src="${escapeHtmlAttr(url)}"></video></div>"""
+        return """<div class="media-player-card"><div class="media-label">$label</div><video controls autoplay playsinline style="width:100%; border-radius:12px;" src="${escapeHtmlAttr(url)}"></video></div>"""
     }
 
     private fun buildYouTubeIframeHtml(videoId: String, originalUrl: String, fullHeight: Boolean): String {
-        val embedUrl = "https://www.youtube.com/embed/$videoId?playsinline=1&rel=0"
+        val embedUrl = "https://www.youtube.com/embed/$videoId?playsinline=1&rel=0&autoplay=1"
         val containerClass = if (fullHeight) "iframe-full" else "iframe-video"
         val safeOriginalUrl = escapeHtmlAttr(originalUrl)
         return """
@@ -759,6 +891,10 @@ object AnkiFieldMediaParser {
             </head>
             <body>
                 $bodyHtml
+                <script>
+                    window.addEventListener('DOMContentLoaded', function() { $AUTO_PLAY_JS_SNIPPET });
+                    window.addEventListener('load', function() { $AUTO_PLAY_JS_SNIPPET });
+                </script>
             </body>
             </html>
         """.trimIndent()

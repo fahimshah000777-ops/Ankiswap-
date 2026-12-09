@@ -68,6 +68,9 @@ class MainViewModel(
     val showFieldProgressBar: StateFlow<Boolean> = preferencesRepository.showFieldProgressBar
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
 
+    val fullScreenStudyEnabled: StateFlow<Boolean> = preferencesRepository.fullScreenStudyEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
     val hasSeenWelcome: StateFlow<Boolean?> = preferencesRepository.hasSeenWelcome
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
@@ -180,6 +183,12 @@ class MainViewModel(
     fun setShowFieldProgressBar(show: Boolean) {
         viewModelScope.launch {
             preferencesRepository.setShowFieldProgressBar(show)
+        }
+    }
+
+    fun setFullScreenStudyEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setFullScreenStudyEnabled(enabled)
         }
     }
 

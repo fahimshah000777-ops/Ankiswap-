@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -34,14 +35,32 @@ class StudyViewModel(
     val showFieldProgressBar: StateFlow<Boolean> = preferencesRepository.showFieldProgressBar
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
 
+    private val _isFullScreen = MutableStateFlow(false)
+    val isFullScreen: StateFlow<Boolean> = _isFullScreen.asStateFlow()
+
+    private var hasInitializedFullScreen = false
     private var activeDeckId: Long? = null
     private var activeDeckName: String = ""
     private var inFlightSubmissionCardKey: String? = null
+
+    fun toggleFullScreen() {
+        hasInitializedFullScreen = true
+        _isFullScreen.value = !_isFullScreen.value
+    }
+
+    fun setFullScreen(enabled: Boolean) {
+        hasInitializedFullScreen = true
+        _isFullScreen.value = enabled
+    }
 
     fun loadDeckStudySession(deckId: Long, deckName: String) {
         activeDeckId = deckId
         activeDeckName = deckName
         viewModelScope.launch {
+            if (!hasInitializedFullScreen) {
+                hasInitializedFullScreen = true
+                _isFullScreen.value = preferencesRepository.fullScreenStudyEnabled.first()
+            }
             _uiState.value = StudyUiState.Loading
             fetchNextCardInternal(deckId, deckName)
         }

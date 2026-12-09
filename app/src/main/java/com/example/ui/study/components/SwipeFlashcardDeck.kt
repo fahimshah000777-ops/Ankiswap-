@@ -2,6 +2,7 @@ package com.example.ui.study.components
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -62,6 +63,15 @@ fun SwipeFlashcardDeck(
     onNextField: () -> Unit,
     onPreviousField: () -> Unit,
     onEditClick: (() -> Unit)? = null,
+    isFullScreen: Boolean = false,
+    onToggleFullScreen: (() -> Unit)? = null,
+    againInterval: String? = null,
+    goodInterval: String? = null,
+    isSubmittingReview: Boolean = false,
+    submittingRating: com.example.data.ankidroid.AnkiReviewRating? = null,
+    submissionError: String? = null,
+    onAgainClick: (() -> Unit)? = null,
+    onGoodClick: (() -> Unit)? = null,
     mediaPermissionGrantVersion: Int = 0,
     modifier: Modifier = Modifier
 ) {
@@ -164,10 +174,16 @@ fun SwipeFlashcardDeck(
         }
     }
 
-    BoxWithConstraints(
-        modifier = modifier
+    val baseContainerModifier = if (isFullScreen) {
+        modifier.fillMaxSize()
+    } else {
+        modifier
             .fillMaxWidth()
-            .widthIn(max = 560.dp),
+            .widthIn(max = 560.dp)
+    }
+
+    BoxWithConstraints(
+        modifier = baseContainerModifier,
         contentAlignment = Alignment.Center
     ) {
         val cardWidthPx = with(density) { maxWidth.toPx().coerceAtLeast(300f) }
@@ -235,21 +251,24 @@ fun SwipeFlashcardDeck(
             }
         }
 
-        if (peekField != null) {
+        if (peekField != null && (!isFullScreen || abs(offsetX.value) > 4f)) {
             Surface(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 10.dp, vertical = 12.dp)
+                    .padding(
+                        horizontal = if (isFullScreen) 0.dp else 10.dp,
+                        vertical = if (isFullScreen) 0.dp else 12.dp
+                    )
                     .graphicsLayer {
                         val scale = 0.94f + (0.04f * absProgress)
                         scaleX = scale
                         scaleY = scale
                         translationY = with(density) { (10.dp.toPx()) * (1f - absProgress) }
                     },
-                shape = RoundedCornerShape(28.dp),
+                shape = RoundedCornerShape(if (isFullScreen) 0.dp else 28.dp),
                 color = MaterialTheme.colorScheme.surfaceContainer,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                tonalElevation = 1.dp
+                border = if (isFullScreen) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                tonalElevation = if (isFullScreen) 0.dp else 1.dp
             ) {
                 Box(
                     modifier = Modifier
@@ -269,6 +288,11 @@ fun SwipeFlashcardDeck(
         key(cardKey, currentFieldIndex) {
             val rotationDeg = (offsetX.value / cardWidthPx) * 14f
             val verticalArcPx = abs(offsetX.value) * 0.045f
+
+            val cardCornerRadius by animateDpAsState(
+                targetValue = if (isFullScreen) 0.dp else 28.dp,
+                label = "card_corner_radius"
+            )
 
             Card(
                 modifier = Modifier
@@ -303,15 +327,21 @@ fun SwipeFlashcardDeck(
                             }
                         )
                     },
-                shape = RoundedCornerShape(28.dp),
+                shape = RoundedCornerShape(cardCornerRadius),
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surface
                 ),
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant
-                ),
-                elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
+                border = if (isFullScreen) {
+                    null
+                } else {
+                    BorderStroke(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant
+                    )
+                },
+                elevation = CardDefaults.cardElevation(
+                    defaultElevation = if (isFullScreen) 0.dp else 6.dp
+                )
             ) {
                 Box(
                     modifier = Modifier
@@ -328,16 +358,27 @@ fun SwipeFlashcardDeck(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(horizontal = 16.dp, vertical = 18.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                            .padding(
+                                horizontal = if (isFullScreen) 0.dp else 16.dp,
+                                vertical = if (isFullScreen) 8.dp else 18.dp
+                            ),
+                        verticalArrangement = Arrangement.spacedBy(if (isFullScreen) 6.dp else 10.dp)
                     ) {
-                        SwipeCardHeader(
-                            fieldName = currentField.name,
-                            currentFieldIndex = currentFieldIndex,
-                            totalFields = fields.size,
-                            showProgressBar = showProgressBar,
-                            onEditClick = onEditClick
-                        )
+                        Box(
+                            modifier = Modifier.padding(
+                                horizontal = if (isFullScreen) 12.dp else 0.dp
+                            )
+                        ) {
+                            SwipeCardHeader(
+                                fieldName = currentField.name,
+                                currentFieldIndex = currentFieldIndex,
+                                totalFields = fields.size,
+                                showProgressBar = showProgressBar,
+                                isFullScreen = isFullScreen,
+                                onToggleFullScreen = onToggleFullScreen,
+                                onEditClick = onEditClick
+                            )
+                        }
 
                         RichFieldWebView(
                             cardKey = cardKey,
@@ -349,19 +390,43 @@ fun SwipeFlashcardDeck(
                             onHorizontalDrag = ::onDragDeltaShared,
                             onHorizontalDragEnd = ::onDragEndShared,
                             onHorizontalDragCancel = ::snapBackCard,
+                            cornerRadius = if (isFullScreen) 0.dp else 18.dp,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
                         )
 
-                        SwipeCardFooter(
-                            modelName = modelName,
-                            canGoPrevious = canGoPrevious,
-                            canGoNext = canGoNext,
-                            isAnimatingOut = isAnimatingOut,
-                            onPreviousClick = { triggerSwipeNavigation(1, cardWidthPx) },
-                            onNextClick = { triggerSwipeNavigation(-1, cardWidthPx) }
-                        )
+                        Box(
+                            modifier = Modifier.padding(
+                                horizontal = if (isFullScreen) 10.dp else 0.dp
+                            )
+                        ) {
+                            if (isFullScreen && onAgainClick != null && onGoodClick != null) {
+                                FullScreenCardDock(
+                                    canGoPrevious = canGoPrevious,
+                                    canGoNext = canGoNext,
+                                    isAnimatingOut = isAnimatingOut,
+                                    againInterval = againInterval,
+                                    goodInterval = goodInterval,
+                                    isSubmitting = isSubmittingReview,
+                                    submittingRating = submittingRating,
+                                    submissionError = submissionError,
+                                    onPreviousClick = { triggerSwipeNavigation(1, cardWidthPx) },
+                                    onNextClick = { triggerSwipeNavigation(-1, cardWidthPx) },
+                                    onAgainClick = onAgainClick,
+                                    onGoodClick = onGoodClick
+                                )
+                            } else {
+                                SwipeCardFooter(
+                                    modelName = modelName,
+                                    canGoPrevious = canGoPrevious,
+                                    canGoNext = canGoNext,
+                                    isAnimatingOut = isAnimatingOut,
+                                    onPreviousClick = { triggerSwipeNavigation(1, cardWidthPx) },
+                                    onNextClick = { triggerSwipeNavigation(-1, cardWidthPx) }
+                                )
+                            }
+                        }
                     }
 
                     SwipeDirectionBadge(

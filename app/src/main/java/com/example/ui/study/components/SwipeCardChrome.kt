@@ -3,26 +3,38 @@ package com.example.ui.study.components
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -33,8 +45,14 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.ankidroid.AnkiReviewRating
+import com.example.ui.theme.ReviewAgainDark
+import com.example.ui.theme.ReviewAgainLight
+import com.example.ui.theme.ReviewGoodDark
+import com.example.ui.theme.ReviewGoodLight
 
 @Composable
 internal fun SwipeCardHeader(
@@ -42,9 +60,11 @@ internal fun SwipeCardHeader(
     currentFieldIndex: Int,
     totalFields: Int,
     showProgressBar: Boolean,
+    isFullScreen: Boolean = false,
+    onToggleFullScreen: (() -> Unit)? = null,
     onEditClick: (() -> Unit)?
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(if (isFullScreen) 6.dp else 12.dp)) {
         if (showProgressBar && totalFields > 1) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -123,6 +143,42 @@ internal fun SwipeCardHeader(
                             imageVector = Icons.Rounded.Edit,
                             contentDescription = "Edit card fields",
                             modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                if (onToggleFullScreen != null) {
+                    FilledTonalIconButton(
+                        onClick = onToggleFullScreen,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(40.dp)
+                            .testTag("card_fullscreen_button"),
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = if (isFullScreen) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
+                            contentColor = if (isFullScreen) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            }
+                        )
+                    ) {
+                        Icon(
+                            imageVector = if (isFullScreen) {
+                                Icons.Rounded.FullscreenExit
+                            } else {
+                                Icons.Rounded.Fullscreen
+                            },
+                            contentDescription = if (isFullScreen) {
+                                "Exit full screen view"
+                            } else {
+                                "Enter full screen view"
+                            },
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
@@ -256,6 +312,156 @@ internal fun SwipeDirectionBadge(
                     text = label,
                     style = MaterialTheme.typography.labelMedium,
                     color = contentColor
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun FullScreenCardDock(
+    canGoPrevious: Boolean,
+    canGoNext: Boolean,
+    isAnimatingOut: Boolean,
+    againInterval: String?,
+    goodInterval: String?,
+    isSubmitting: Boolean,
+    submittingRating: AnkiReviewRating?,
+    submissionError: String?,
+    onPreviousClick: () -> Unit,
+    onNextClick: () -> Unit,
+    onAgainClick: () -> Unit,
+    onGoodClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isDark = isSystemInDarkTheme()
+    val againColor = if (isDark) ReviewAgainDark else ReviewAgainLight
+    val goodColor = if (isDark) ReviewGoodDark else ReviewGoodLight
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        AnimatedVisibility(visible = !submissionError.isNullOrBlank()) {
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = submissionError.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FilledTonalIconButton(
+                onClick = onPreviousClick,
+                enabled = canGoPrevious && !isAnimatingOut,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("previous_field_button")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Previous field"
+                )
+            }
+
+            OutlinedButton(
+                onClick = onAgainClick,
+                enabled = !isSubmitting,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.25.dp, againColor.copy(alpha = if (isSubmitting) 0.35f else 0.75f)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = againColor.copy(alpha = 0.08f),
+                    contentColor = againColor
+                ),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .minimumInteractiveComponentSize()
+                    .testTag("review_again_button")
+            ) {
+                if (isSubmitting && submittingRating == AnkiReviewRating.AGAIN) {
+                    CircularProgressIndicator(
+                        color = againColor,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Replay,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (!againInterval.isNullOrBlank()) "Again • $againInterval" else "Again",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Button(
+                onClick = onGoodClick,
+                enabled = !isSubmitting,
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = goodColor,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
+                ),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .minimumInteractiveComponentSize()
+                    .testTag("review_good_button")
+            ) {
+                if (isSubmitting && submittingRating == AnkiReviewRating.GOOD) {
+                    CircularProgressIndicator(
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (!goodInterval.isNullOrBlank()) "Good • $goodInterval" else "Good",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            FilledTonalIconButton(
+                onClick = onNextClick,
+                enabled = canGoNext && !isAnimatingOut,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("next_field_button")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                    contentDescription = "Next field"
                 )
             }
         }

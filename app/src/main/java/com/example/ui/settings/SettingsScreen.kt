@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Refresh
@@ -45,11 +46,13 @@ fun SettingsScreen(
     themeMode: ThemeMode,
     hapticsEnabled: Boolean,
     showFieldProgressBar: Boolean,
+    fullScreenStudyEnabled: Boolean,
     connectionStatus: AnkiConnectionStatus,
     widgetSyncMessage: String?,
     onThemeModeChange: (ThemeMode) -> Unit,
     onHapticsChange: (Boolean) -> Unit,
     onShowProgressBarChange: (Boolean) -> Unit,
+    onFullScreenStudyChange: (Boolean) -> Unit,
     onRefreshConnection: () -> Unit,
     onOpenAnkiDroid: () -> Unit,
     onSyncWidget: () -> Unit,
@@ -186,6 +189,37 @@ fun SettingsScreen(
                             checked = showFieldProgressBar,
                             onCheckedChange = onShowProgressBarChange,
                             modifier = Modifier.testTag("settings_progress_switch")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Fullscreen,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Column {
+                                Text("Full Screen View", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    "Open study cards edge-to-edge and hide system bars by default",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = fullScreenStudyEnabled,
+                            onCheckedChange = onFullScreenStudyChange,
+                            modifier = Modifier.testTag("settings_fullscreen_switch")
                         )
                     }
                 }

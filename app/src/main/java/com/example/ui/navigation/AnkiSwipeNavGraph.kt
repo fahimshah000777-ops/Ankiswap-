@@ -83,6 +83,7 @@ fun AnkiSwipeNavGraph(
     val themeMode by mainViewModel.themeMode.collectAsStateWithLifecycle()
     val hapticsEnabled by mainViewModel.hapticsEnabled.collectAsStateWithLifecycle()
     val showProgressBar by mainViewModel.showFieldProgressBar.collectAsStateWithLifecycle()
+    val fullScreenStudyEnabled by mainViewModel.fullScreenStudyEnabled.collectAsStateWithLifecycle()
 
     val ankiRepository = remember(context) { RealAnkiDroidRepository(context.applicationContext) }
     val preferencesRepository = remember(context) { AppPreferencesRepository(context.applicationContext) }
@@ -358,11 +359,13 @@ fun AnkiSwipeNavGraph(
                                 themeMode = themeMode,
                                 hapticsEnabled = hapticsEnabled,
                                 showFieldProgressBar = showProgressBar,
+                                fullScreenStudyEnabled = fullScreenStudyEnabled,
                                 connectionStatus = uiState.connectionStatus,
                                 widgetSyncMessage = uiState.widgetSyncMessage,
                                 onThemeModeChange = mainViewModel::setThemeMode,
                                 onHapticsChange = mainViewModel::setHapticsEnabled,
                                 onShowProgressBarChange = mainViewModel::setShowFieldProgressBar,
+                                onFullScreenStudyChange = mainViewModel::setFullScreenStudyEnabled,
                                 onRefreshConnection = mainViewModel::refreshConnectionAndDecks,
                                 onOpenAnkiDroid = openAnkiDroid,
                                 onSyncWidget = mainViewModel::syncWidgetNow,

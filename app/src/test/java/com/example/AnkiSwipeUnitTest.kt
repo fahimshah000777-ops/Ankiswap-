@@ -195,7 +195,7 @@ class AnkiSwipeUnitTest {
             assertTrue(videoParsed.requiresLocalMediaPermission)
             assertTrue(
                 videoParsed.htmlBody.contains(
-                    """<video controls playsinline style="width:100%; border-radius:12px;" src="file:///storage/emulated/0/AnkiDroid/collection.media/demo.$ext"></video>"""
+                    """<video controls autoplay playsinline style="width:100%; border-radius:12px;" src="file:///storage/emulated/0/AnkiDroid/collection.media/demo.$ext"></video>"""
                 )
             )
         }
@@ -231,7 +231,7 @@ class AnkiSwipeUnitTest {
         )
         assertTrue(inlineMedia.htmlBody.contains("""<audio controls"""))
         assertTrue(inlineMedia.htmlBody.contains("""src="https://example.com/voice.ogg""""))
-        assertTrue(inlineMedia.htmlBody.contains("""<video controls playsinline"""))
+        assertTrue(inlineMedia.htmlBody.contains("""<video controls autoplay playsinline"""))
         assertTrue(inlineMedia.htmlBody.contains("""src="https://example.com/clip.webm""""))
     }
 
@@ -306,6 +306,56 @@ class AnkiSwipeUnitTest {
                 listOf("Word", "Audio", "Video", "Image", "Link"),
                 ready.orderedFields.map { it.name }
             )
+        }
+
+    @Test
+    fun `AnkiFieldMediaParser detects local and remote ogg and opus sources and injects autoplay JS`() {
+        val localOgg = AnkiFieldMediaParser.parse("[sound:pronunciation.ogg]")
+        assertEquals(1, localOgg.oggAudioSources.size)
+        assertEquals("pronunciation.ogg", localOgg.oggAudioSources[0].displayName)
+        assertEquals(
+            "/storage/emulated/0/AnkiDroid/collection.media/pronunciation.ogg",
+            localOgg.oggAudioSources[0].uriOrPath
+        )
+        assertTrue(localOgg.oggAudioSources[0].isLocalFile)
+        assertTrue(localOgg.fullHtmlDocument.contains("el.play()"))
+
+        val remoteOpus = AnkiFieldMediaParser.parse("https://cdn.example.com/clip.opus?token=abc")
+        assertEquals(1, remoteOpus.oggAudioSources.size)
+        assertEquals("clip.opus", remoteOpus.oggAudioSources[0].displayName)
+        assertEquals("https://cdn.example.com/clip.opus?token=abc", remoteOpus.oggAudioSources[0].uriOrPath)
+        assertFalse(remoteOpus.oggAudioSources[0].isLocalFile)
+
+        val mixed = AnkiFieldMediaParser.parse(
+            """[sound:one.ogg] <audio src="two.opus"></audio> [sound:three.mp3]"""
+        )
+        assertEquals(2, mixed.oggAudioSources.size)
+        assertEquals(
+            setOf(
+                "/storage/emulated/0/AnkiDroid/collection.media/one.ogg",
+                "/storage/emulated/0/AnkiDroid/collection.media/two.opus"
+            ),
+            mixed.oggAudioSources.map { it.uriOrPath }.toSet()
+        )
+        assertTrue(mixed.htmlBody.contains("""<audio controls autoplay src="file:///storage/emulated/0/AnkiDroid/collection.media/three.mp3"></audio>"""))
+    }
+
+    @Test
+    fun `StudyViewModel initializes full-screen state from preference and supports live toggling`() =
+        runTest(testDispatcher) {
+            val prefs = createTestPrefs(backgroundScope)
+            prefs.setFullScreenStudyEnabled(true)
+
+            val repo = FakeJvmAnkiRepository()
+            val vm = StudyViewModel(repo, prefs)
+            vm.loadDeckStudySession(1L, "Japanese")
+            vm.uiState.filterIsInstance<StudyUiState.Ready>().first()
+
+            assertTrue(vm.isFullScreen.value)
+            vm.setFullScreen(false)
+            assertFalse(vm.isFullScreen.value)
+            vm.toggleFullScreen()
+            assertTrue(vm.isFullScreen.value)
         }
 
     private open class FakeJvmAnkiRepository : AnkiDroidRepository {

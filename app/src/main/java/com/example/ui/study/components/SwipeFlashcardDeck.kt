@@ -73,6 +73,8 @@ fun SwipeFlashcardDeck(
     onAgainClick: (() -> Unit)? = null,
     onGoodClick: (() -> Unit)? = null,
     mediaPermissionGrantVersion: Int = 0,
+    mediaFolderTreeUri: String? = null,
+    onPickMediaFolder: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val currentField = fields.getOrNull(currentFieldIndex) ?: return
@@ -386,6 +388,8 @@ fun SwipeFlashcardDeck(
                             rawFieldValue = currentField.rawValue,
                             isFirstField = currentFieldIndex == 0,
                             mediaPermissionGrantVersion = mediaPermissionGrantVersion,
+                            mediaFolderTreeUri = mediaFolderTreeUri,
+                            onPickMediaFolder = onPickMediaFolder,
                             onHorizontalDragStart = ::onDragStartShared,
                             onHorizontalDrag = ::onDragDeltaShared,
                             onHorizontalDragEnd = ::onDragEndShared,

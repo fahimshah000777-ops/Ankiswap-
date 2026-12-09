@@ -15,6 +15,7 @@ import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -33,8 +34,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
@@ -68,6 +72,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ankidroid.AnkiFieldMediaParser
+import com.example.data.ankidroid.AnkiMediaResolver
 import com.example.data.ankidroid.ParsedFieldContent
 import kotlin.math.abs
 
@@ -195,6 +200,7 @@ private data class LoadedWebPayload(
     val fieldIndex: Int,
     val rawValue: String,
     val permissionGrantVersion: Int,
+    val mediaFolderTreeUri: String?,
     val surfaceHex: String,
     val textHex: String
 )
@@ -207,6 +213,8 @@ fun RichFieldWebView(
     rawFieldValue: String,
     isFirstField: Boolean,
     mediaPermissionGrantVersion: Int,
+    mediaFolderTreeUri: String? = null,
+    onPickMediaFolder: (() -> Unit)? = null,
     onHorizontalDragStart: () -> Unit,
     onHorizontalDrag: (Float) -> Unit,
     onHorizontalDragEnd: (Float) -> Unit,
@@ -239,11 +247,16 @@ fun RichFieldWebView(
         )
     }
 
+    val parsedTreeUri = remember(mediaFolderTreeUri) {
+        mediaFolderTreeUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+    }
+
     val latestDragStart by rememberUpdatedState(onHorizontalDragStart)
     val latestDrag by rememberUpdatedState(onHorizontalDrag)
     val latestDragEnd by rememberUpdatedState(onHorizontalDragEnd)
     val latestDragCancel by rememberUpdatedState(onHorizontalDragCancel)
     val latestParsed by rememberUpdatedState(parsed)
+    val latestTreeUri by rememberUpdatedState(parsedTreeUri)
 
     var isLoadingPage by remember { mutableStateOf(false) }
     var canGoBackInWebView by remember { mutableStateOf(false) }
@@ -255,12 +268,19 @@ fun RichFieldWebView(
     }
 
     val context = LocalContext.current
-    val oggAudioPlayer = remember(context) { OggAudioPlayer(context) }
+    val mediaResolver = remember(context) { AnkiMediaResolver(context) }
+    val oggAudioPlayer = remember(context, mediaResolver) { OggAudioPlayer(context, mediaResolver) }
     val oggPlaybackState by oggAudioPlayer.playbackState.collectAsStateWithLifecycle()
 
-    LaunchedEffect(cardKey, fieldIndex, parsed.oggAudioSources, mediaPermissionGrantVersion) {
-        if (parsed.oggAudioSources.isNotEmpty()) {
-            oggAudioPlayer.playSources(parsed.oggAudioSources)
+    LaunchedEffect(
+        cardKey,
+        fieldIndex,
+        parsed.audioSources,
+        mediaPermissionGrantVersion,
+        parsedTreeUri
+    ) {
+        if (parsed.audioSources.isNotEmpty()) {
+            oggAudioPlayer.playSources(parsed.audioSources, parsedTreeUri)
         } else {
             oggAudioPlayer.stopAndRelease()
         }
@@ -276,7 +296,7 @@ fun RichFieldWebView(
 
     DisposableEffect(Unit) {
         onDispose {
-            oggAudioPlayer.stopAndRelease()
+            oggAudioPlayer.destroy()
             fullscreenCustomViewCallback?.onCustomViewHidden()
             fullscreenCustomViewCallback = null
             fullscreenVideoView = null
@@ -322,6 +342,10 @@ fun RichFieldWebView(
                         mediaPlaybackRequiresUserGesture = false
                         allowFileAccess = true
                         allowContentAccess = true
+                        @Suppress("DEPRECATION")
+                        allowFileAccessFromFileURLs = true
+                        @Suppress("DEPRECATION")
+                        allowUniversalAccessFromFileURLs = true
                         mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                         loadWithOverviewMode = false
                         useWideViewPort = false
@@ -366,6 +390,29 @@ fun RichFieldWebView(
                     }
 
                     webViewClient = object : WebViewClient() {
+                        override fun shouldInterceptRequest(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): WebResourceResponse? {
+                            val reqUrl = request?.url?.toString() ?: return super.shouldInterceptRequest(view, request)
+                            val isLocalAnkiMedia =
+                                (reqUrl.startsWith("file://", ignoreCase = true) &&
+                                    reqUrl.contains("collection.media/", ignoreCase = true)) ||
+                                    reqUrl.startsWith(AnkiFieldMediaParser.ANKI_MEDIA_VIRTUAL_HOST_BASE, ignoreCase = true)
+                            if (isLocalAnkiMedia) {
+                                val resolved = mediaResolver
+                                    .resolveWithDiagnostics(reqUrl, latestTreeUri)
+                                    .resolved
+                                if (resolved != null) {
+                                    val stream = mediaResolver.openInputStream(resolved)
+                                    if (stream != null) {
+                                        return WebResourceResponse(resolved.mimeType, null, stream)
+                                    }
+                                }
+                            }
+                            return super.shouldInterceptRequest(view, request)
+                        }
+
                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                             super.onPageStarted(view, url, favicon)
                             if (url != null && url != "about:blank") {
@@ -380,6 +427,9 @@ fun RichFieldWebView(
                             canGoBackInWebView = view?.canGoBack() == true
                             if (url != null && url != "about:blank") {
                                 view?.evaluateJavascript(AnkiFieldMediaParser.AUTO_PLAY_JS_SNIPPET, null)
+                                if (latestParsed.audioSources.isNotEmpty()) {
+                                    view?.evaluateJavascript(AnkiFieldMediaParser.PAUSE_HTML_AUDIO_JS_SNIPPET, null)
+                                }
                             }
                         }
 
@@ -442,6 +492,7 @@ fun RichFieldWebView(
                     fieldIndex = fieldIndex,
                     rawValue = rawFieldValue,
                     permissionGrantVersion = mediaPermissionGrantVersion,
+                    mediaFolderTreeUri = mediaFolderTreeUri,
                     surfaceHex = surfaceHex,
                     textHex = textHex
                 )
@@ -513,71 +564,116 @@ fun RichFieldWebView(
         }
         }
 
-        if (parsed.oggAudioSources.isNotEmpty()) {
+        if (parsed.audioSources.isNotEmpty()) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 8.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column {
-                            Text(
-                                text = when {
-                                    oggPlaybackState.isPlaying -> "Playing ${oggPlaybackState.currentFileName ?: "audio"}..."
-                                    oggPlaybackState.isPreparing -> "Loading ${oggPlaybackState.currentFileName ?: "audio"}..."
-                                    else -> oggPlaybackState.currentFileName ?: parsed.oggAudioSources.first().displayName
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(18.dp)
                             )
-                            val err = oggPlaybackState.errorMessage
-                            if (!err.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
                                 Text(
-                                    text = err,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.error,
+                                    text = when {
+                                        oggPlaybackState.isPlaying -> "Playing ${oggPlaybackState.currentFileName ?: "audio"}..."
+                                        oggPlaybackState.isPreparing -> "Loading ${oggPlaybackState.currentFileName ?: "audio"}..."
+                                        else -> oggPlaybackState.currentFileName ?: parsed.audioSources.first().displayName
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                val err = oggPlaybackState.errorMessage
+                                if (!err.isNullOrBlank()) {
+                                    Text(
+                                        text = err,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (oggPlaybackState.isPlaying) {
+                                FilledTonalIconButton(
+                                    onClick = { oggAudioPlayer.stopAndRelease() },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .size(40.dp)
+                                        .testTag("stop_audio_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Stop,
+                                        contentDescription = "Stop audio",
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+
+                            FilledTonalButton(
+                                onClick = { oggAudioPlayer.replay(parsedTreeUri) },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("replay_ogg_audio_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Replay,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Replay Audio")
                             }
                         }
                     }
 
-                    FilledTonalButton(
-                        onClick = { oggAudioPlayer.replay() },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("replay_ogg_audio_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Replay,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Replay Audio")
+                    if (oggPlaybackState.needsFolderAccess && onPickMediaFolder != null) {
+                        Button(
+                            onClick = onPickMediaFolder,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .testTag("link_media_folder_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FolderOpen,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Link collection.media Folder")
+                        }
                     }
                 }
             }

@@ -84,6 +84,7 @@ fun AnkiSwipeNavGraph(
     val hapticsEnabled by mainViewModel.hapticsEnabled.collectAsStateWithLifecycle()
     val showProgressBar by mainViewModel.showFieldProgressBar.collectAsStateWithLifecycle()
     val fullScreenStudyEnabled by mainViewModel.fullScreenStudyEnabled.collectAsStateWithLifecycle()
+    val mediaFolderTreeUri by mainViewModel.mediaFolderTreeUri.collectAsStateWithLifecycle()
 
     val ankiRepository = remember(context) { RealAnkiDroidRepository(context.applicationContext) }
     val preferencesRepository = remember(context) { AppPreferencesRepository(context.applicationContext) }
@@ -92,6 +93,20 @@ fun AnkiSwipeNavGraph(
         contract = ActivityResultContracts.RequestPermission()
     ) {
         mainViewModel.refreshConnectionAndDecks()
+    }
+
+    val mediaFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { pickedUri ->
+        if (pickedUri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    pickedUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            mainViewModel.setMediaFolderTreeUri(pickedUri.toString())
+        }
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
@@ -360,12 +375,21 @@ fun AnkiSwipeNavGraph(
                                 hapticsEnabled = hapticsEnabled,
                                 showFieldProgressBar = showProgressBar,
                                 fullScreenStudyEnabled = fullScreenStudyEnabled,
+                                mediaFolderTreeUri = mediaFolderTreeUri,
                                 connectionStatus = uiState.connectionStatus,
                                 widgetSyncMessage = uiState.widgetSyncMessage,
                                 onThemeModeChange = mainViewModel::setThemeMode,
                                 onHapticsChange = mainViewModel::setHapticsEnabled,
                                 onShowProgressBarChange = mainViewModel::setShowFieldProgressBar,
                                 onFullScreenStudyChange = mainViewModel::setFullScreenStudyEnabled,
+                                onPickMediaFolder = {
+                                    mediaFolderLauncher.launch(
+                                        com.example.ui.study.components.MediaStoragePermissions.buildAnkiMediaInitialUri()
+                                    )
+                                },
+                                onClearMediaFolder = {
+                                    mainViewModel.setMediaFolderTreeUri(null)
+                                },
                                 onRefreshConnection = mainViewModel::refreshConnectionAndDecks,
                                 onOpenAnkiDroid = openAnkiDroid,
                                 onSyncWidget = mainViewModel::syncWidgetNow,

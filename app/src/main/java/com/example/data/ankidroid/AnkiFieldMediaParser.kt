@@ -1,6 +1,7 @@
 package com.example.data.ankidroid
 
 import java.net.URI
+import java.net.URLDecoder
 import java.net.URLEncoder
 
 data class OggAudioSource(
@@ -18,16 +19,21 @@ data class ParsedFieldContent(
     val hasMediaOrWebContent: Boolean = false,
     val hasEmbeddedIframe: Boolean = false,
     val oggAudioSources: List<OggAudioSource> = emptyList(),
+    val audioSources: List<OggAudioSource> = emptyList(),
     val isEmpty: Boolean = false
 )
 
 object AnkiFieldMediaParser {
     const val ANKI_MEDIA_DIR_PATH = "/storage/emulated/0/AnkiDroid/collection.media/"
     const val ANKI_MEDIA_BASE_URL = "file://$ANKI_MEDIA_DIR_PATH"
+    const val ANKI_MEDIA_VIRTUAL_HOST_BASE = "https://anki-media.localhost/"
 
-    private val DIRECT_AUDIO_URL_EXTENSIONS = setOf("mp3", "wav", "ogg", "m4a", "opus")
+    private val DIRECT_AUDIO_URL_EXTENSIONS = setOf(
+        "mp3", "wav", "ogg", "oga", "m4a", "opus", "aac", "flac", "amr", "weba"
+    )
     private val OGG_AUDIO_EXTENSIONS = setOf("ogg", "opus")
     private val VIDEO_EXTENSIONS = setOf("mp4", "webm", "mkv", "mov", "m4v", "3gp", "avi")
+    private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "svg", "avif")
     private val DIRECT_VIDEO_URL_EXTENSIONS = setOf("mp4", "webm")
 
     val AUTO_PLAY_JS_SNIPPET = """
@@ -52,6 +58,19 @@ object AnkiFieldMediaParser {
                     if (playPromise && typeof playPromise.catch === 'function') {
                         playPromise.catch(function() {});
                     }
+                }
+            } catch (e) {}
+        })();
+    """.trimIndent()
+
+    val PAUSE_HTML_AUDIO_JS_SNIPPET = """
+        (function() {
+            try {
+                var audios = document.querySelectorAll('audio');
+                for (var i = 0; i < audios.length; i++) {
+                    audios[i].autoplay = false;
+                    audios[i].pause();
+                    audios[i].currentTime = 0;
                 }
             } catch (e) {}
         })();
@@ -128,17 +147,12 @@ object AnkiFieldMediaParser {
                 urlExt in DIRECT_AUDIO_URL_EXTENSIONS -> {
                     val isOgg = urlExt in OGG_AUDIO_EXTENSIONS
                     val audioHtml = buildRemoteAudioHtml(normalizedUrl, autoplay = !isOgg)
-                    val oggSources = if (isOgg) {
-                        listOf(
-                            OggAudioSource(
-                                displayName = normalizedUrl.substringAfterLast('/').substringBefore('?').ifBlank { "audio.$urlExt" },
-                                uriOrPath = normalizedUrl,
-                                isLocalFile = false
-                            )
-                        )
-                    } else {
-                        emptyList()
-                    }
+                    val audioSource = OggAudioSource(
+                        displayName = normalizedUrl.substringAfterLast('/').substringBefore('?').ifBlank { "audio.$urlExt" },
+                        uriOrPath = normalizedUrl,
+                        isLocalFile = false
+                    )
+                    val oggSources = if (isOgg) listOf(audioSource) else emptyList()
                     return ParsedFieldContent(
                         rawInput = rawField,
                         htmlBody = audioHtml,
@@ -156,7 +170,8 @@ object AnkiFieldMediaParser {
                         directLoadUrl = null,
                         requiresLocalMediaPermission = false,
                         hasMediaOrWebContent = true,
-                        oggAudioSources = oggSources
+                        oggAudioSources = oggSources,
+                        audioSources = listOf(audioSource)
                     )
                 }
 
@@ -239,28 +254,45 @@ object AnkiFieldMediaParser {
         var hasEmbeddedWebpage = false
         var hasEmbeddedIframe = false
         val oggSources = linkedMapOf<String, OggAudioSource>()
+        val allAudioSources = linkedMapOf<String, OggAudioSource>()
         val localDirBase = mediaBaseUrl.removePrefix("file://").let {
             if (it.endsWith("/")) it else "$it/"
         }
 
-        fun recordOggIfApplicable(rawRef: String, isLocal: Boolean) {
+        fun recordAudioIfApplicable(
+            rawRef: String,
+            isLocal: Boolean,
+            forceAudio: Boolean = false
+        ) {
             val ext = extractUrlExtension(rawRef)
-            if (ext !in OGG_AUDIO_EXTENSIONS) return
-            val cleaned = decodeBasicHtmlEntities(rawRef).trim()
-            val targetPathOrUri = if (isLocal) {
-                localDirBase + cleaned.trimStart('/')
+            if (ext in VIDEO_EXTENSIONS || ext in IMAGE_EXTENSIONS) return
+            if (!forceAudio && ext !in DIRECT_AUDIO_URL_EXTENSIONS) return
+
+            val entityDecoded = decodeBasicHtmlEntities(rawRef).trim()
+            val decodedForLocal = if (isLocal) {
+                runCatching {
+                    URLDecoder.decode(entityDecoded.replace("+", "%2B"), "UTF-8")
+                }.getOrDefault(entityDecoded)
             } else {
-                cleaned
+                entityDecoded
             }
-            val displayName = cleaned.substringAfterLast('/').substringBefore('?').ifBlank { "audio.$ext" }
-            oggSources.putIfAbsent(
-                targetPathOrUri,
-                OggAudioSource(
-                    displayName = displayName,
-                    uriOrPath = targetPathOrUri,
-                    isLocalFile = isLocal
-                )
+            val targetPathOrUri = if (isLocal) {
+                localDirBase + decodedForLocal.trimStart('/')
+            } else {
+                entityDecoded
+            }
+            val displayName = decodedForLocal.substringAfterLast('/')
+                .substringBefore('?')
+                .ifBlank { "audio.${ext.ifBlank { "mp3" }}" }
+            val source = OggAudioSource(
+                displayName = displayName,
+                uriOrPath = targetPathOrUri,
+                isLocalFile = isLocal
             )
+            allAudioSources.putIfAbsent(targetPathOrUri, source)
+            if (ext in OGG_AUDIO_EXTENSIONS) {
+                oggSources.putIfAbsent(targetPathOrUri, source)
+            }
         }
 
         // 1. Rewrite relative <img src="..."> tags to local AnkiDroid collection.media + responsive styling
@@ -297,8 +329,12 @@ object AnkiFieldMediaParser {
                 ensurePlaysInline = tagName == "video"
             ) { usedLocal, rawSrc ->
                 if (usedLocal) requiresLocalMedia = true
-                if (!rawSrc.isNullOrBlank()) {
-                    recordOggIfApplicable(rawSrc, usedLocal)
+                if (!rawSrc.isNullOrBlank() && tagName != "video") {
+                    recordAudioIfApplicable(
+                        rawRef = rawSrc,
+                        isLocal = usedLocal,
+                        forceAudio = tagName == "audio"
+                    )
                 }
             }
             "<$tagName$rewrittenAttrs>"
@@ -315,14 +351,18 @@ object AnkiFieldMediaParser {
             val resolvedSrc = if (isRemoteOrUri) mediaRef else buildLocalMediaUrl(mediaBaseUrl, mediaRef)
             val ext = extractUrlExtension(mediaRef)
             val isOgg = ext in OGG_AUDIO_EXTENSIONS
-            if (isOgg) {
+            if (ext !in VIDEO_EXTENSIONS && ext !in IMAGE_EXTENSIONS) {
                 val isLocalFile = !isRemoteOrUri || mediaRef.startsWith("file://", ignoreCase = true)
                 val normalizedPathOrUri = if (mediaRef.startsWith("file://", ignoreCase = true)) {
                     mediaRef.removePrefix("file://")
                 } else {
                     mediaRef
                 }
-                recordOggIfApplicable(normalizedPathOrUri, !isRemoteOrUri)
+                recordAudioIfApplicable(
+                    rawRef = normalizedPathOrUri,
+                    isLocal = isLocalFile,
+                    forceAudio = true
+                )
             }
             val displayFilename = escapeHtmlText(mediaRef.substringAfterLast('/'))
             when {
@@ -355,7 +395,7 @@ object AnkiFieldMediaParser {
             when {
                 ext in DIRECT_AUDIO_URL_EXTENSIONS -> {
                     val isOgg = ext in OGG_AUDIO_EXTENSIONS
-                    if (isOgg) recordOggIfApplicable(normalizedHref, isLocal = false)
+                    recordAudioIfApplicable(normalizedHref, isLocal = false, forceAudio = true)
                     buildRemoteAudioHtml(normalizedHref, autoplay = !isOgg)
                 }
                 ext in DIRECT_VIDEO_URL_EXTENSIONS -> buildRemoteVideoHtml(normalizedHref)
@@ -386,7 +426,7 @@ object AnkiFieldMediaParser {
             val replacement = when {
                 ext in DIRECT_AUDIO_URL_EXTENSIONS -> {
                     val isOgg = ext in OGG_AUDIO_EXTENSIONS
-                    if (isOgg) recordOggIfApplicable(normalizedUrl, isLocal = false)
+                    recordAudioIfApplicable(normalizedUrl, isLocal = false, forceAudio = true)
                     buildRemoteAudioHtml(normalizedUrl, autoplay = !isOgg)
                 }
                 ext in DIRECT_VIDEO_URL_EXTENSIONS -> buildRemoteVideoHtml(normalizedUrl)
@@ -444,6 +484,7 @@ object AnkiFieldMediaParser {
             hasMediaOrWebContent = hasMediaOrWeb,
             hasEmbeddedIframe = hasEmbeddedIframe,
             oggAudioSources = oggSources.values.toList(),
+            audioSources = allAudioSources.values.toList(),
             isEmpty = false
         )
     }

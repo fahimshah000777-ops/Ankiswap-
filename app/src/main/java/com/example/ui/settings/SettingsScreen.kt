@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.PhoneAndroid
@@ -47,12 +48,15 @@ fun SettingsScreen(
     hapticsEnabled: Boolean,
     showFieldProgressBar: Boolean,
     fullScreenStudyEnabled: Boolean,
+    mediaFolderTreeUri: String?,
     connectionStatus: AnkiConnectionStatus,
     widgetSyncMessage: String?,
     onThemeModeChange: (ThemeMode) -> Unit,
     onHapticsChange: (Boolean) -> Unit,
     onShowProgressBarChange: (Boolean) -> Unit,
     onFullScreenStudyChange: (Boolean) -> Unit,
+    onPickMediaFolder: () -> Unit,
+    onClearMediaFolder: () -> Unit,
     onRefreshConnection: () -> Unit,
     onOpenAnkiDroid: () -> Unit,
     onSyncWidget: () -> Unit,
@@ -272,6 +276,46 @@ fun SettingsScreen(
                                 .minimumInteractiveComponentSize()
                         ) {
                             Text("Open AnkiDroid")
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = if (mediaFolderTreeUri.isNullOrBlank()) {
+                                "Media folder: Auto-detecting AnkiDroid/collection.media (link manually if audio is blocked on Android 11+)"
+                            } else {
+                                "Media folder linked: ${android.net.Uri.parse(mediaFolderTreeUri).lastPathSegment ?: mediaFolderTreeUri}"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onPickMediaFolder,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("settings_pick_media_folder_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.FolderOpen,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Link Media Folder")
+                            }
+                            if (!mediaFolderTreeUri.isNullOrBlank()) {
+                                OutlinedButton(
+                                    onClick = onClearMediaFolder,
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Text("Reset")
+                                }
+                            }
                         }
                     }
                 }

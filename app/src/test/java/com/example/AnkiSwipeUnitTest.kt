@@ -358,6 +358,23 @@ class AnkiSwipeUnitTest {
             assertTrue(vm.isFullScreen.value)
         }
 
+    @Test
+    fun `AnkiFieldMediaParser collects all audio formats with URL decoding and excludes video from audioSources`() {
+        val mixed = AnkiFieldMediaParser.parse(
+            """[sound:taberu%20audio.mp3] <audio src="voice.m4a"></audio> <video src="clip.mp4"></video> https://cdn.example.com/sound.wav"""
+        )
+        assertEquals(
+            setOf(
+                "/storage/emulated/0/AnkiDroid/collection.media/taberu audio.mp3",
+                "/storage/emulated/0/AnkiDroid/collection.media/voice.m4a",
+                "https://cdn.example.com/sound.wav"
+            ),
+            mixed.audioSources.map { it.uriOrPath }.toSet()
+        )
+        assertTrue(mixed.audioSources.none { it.uriOrPath.endsWith(".mp4") })
+        assertTrue(AnkiFieldMediaParser.PAUSE_HTML_AUDIO_JS_SNIPPET.contains(".pause()"))
+    }
+
     private open class FakeJvmAnkiRepository : AnkiDroidRepository {
         val submittedReviews = mutableListOf<Pair<Long, AnkiReviewRating>>()
         var lastUpdatedFields: List<String>? = null

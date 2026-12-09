@@ -86,7 +86,11 @@ fun StudyScreen(
     val hapticsEnabled by viewModel.hapticsEnabled.collectAsStateWithLifecycle()
     val showProgressBar by viewModel.showFieldProgressBar.collectAsStateWithLifecycle()
     val isFullScreen by viewModel.isFullScreen.collectAsStateWithLifecycle()
-    val mediaPermissionState = rememberMediaStoragePermissionController()
+    val mediaFolderTreeUri by viewModel.mediaFolderTreeUri.collectAsStateWithLifecycle()
+    val mediaPermissionState = rememberMediaStoragePermissionController(
+        savedMediaTreeUri = mediaFolderTreeUri,
+        onSaveMediaTreeUri = viewModel::setMediaFolderTreeUri
+    )
 
     val activeFullScreen = isFullScreen && uiState is StudyUiState.Ready
 
@@ -298,6 +302,8 @@ fun StudyScreen(
                             onAgainClick = { viewModel.submitReview(AnkiReviewRating.AGAIN) },
                             onGoodClick = { viewModel.submitReview(AnkiReviewRating.GOOD) },
                             mediaPermissionGrantVersion = mediaPermissionState.grantVersion,
+                            mediaFolderTreeUri = mediaFolderTreeUri,
+                            onPickMediaFolder = mediaPermissionState.pickMediaFolder,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()

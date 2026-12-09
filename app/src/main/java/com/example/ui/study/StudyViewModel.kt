@@ -35,6 +35,9 @@ class StudyViewModel(
     val showFieldProgressBar: StateFlow<Boolean> = preferencesRepository.showFieldProgressBar
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
 
+    val mediaFolderTreeUri: StateFlow<String?> = preferencesRepository.mediaFolderTreeUri
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
     private val _isFullScreen = MutableStateFlow(false)
     val isFullScreen: StateFlow<Boolean> = _isFullScreen.asStateFlow()
 
@@ -51,6 +54,12 @@ class StudyViewModel(
     fun setFullScreen(enabled: Boolean) {
         hasInitializedFullScreen = true
         _isFullScreen.value = enabled
+    }
+
+    fun setMediaFolderTreeUri(uriString: String?) {
+        viewModelScope.launch {
+            preferencesRepository.setMediaFolderTreeUri(uriString)
+        }
     }
 
     fun loadDeckStudySession(deckId: Long, deckName: String) {

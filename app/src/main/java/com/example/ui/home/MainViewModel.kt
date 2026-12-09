@@ -71,6 +71,9 @@ class MainViewModel(
     val fullScreenStudyEnabled: StateFlow<Boolean> = preferencesRepository.fullScreenStudyEnabled
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
+    val mediaFolderTreeUri: StateFlow<String?> = preferencesRepository.mediaFolderTreeUri
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
     val hasSeenWelcome: StateFlow<Boolean?> = preferencesRepository.hasSeenWelcome
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
@@ -189,6 +192,12 @@ class MainViewModel(
     fun setFullScreenStudyEnabled(enabled: Boolean) {
         viewModelScope.launch {
             preferencesRepository.setFullScreenStudyEnabled(enabled)
+        }
+    }
+
+    fun setMediaFolderTreeUri(uriString: String?) {
+        viewModelScope.launch {
+            preferencesRepository.setMediaFolderTreeUri(uriString)
         }
     }
 

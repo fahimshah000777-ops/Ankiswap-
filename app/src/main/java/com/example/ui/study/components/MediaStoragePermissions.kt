@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.provider.DocumentsContract
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.PermMedia
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -62,13 +64,41 @@ object MediaStoragePermissions {
                 PackageManager.PERMISSION_GRANTED
         }
     }
+
+    fun hasAudioPermission(context: Context): Boolean {
+        val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        return ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun buildAnkiMediaInitialUri(): Uri? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching {
+                DocumentsContract.buildDocumentUri(
+                    "com.android.externalstorage.documents",
+                    "primary:AnkiDroid/collection.media"
+                )
+            }.getOrNull()
+        } else {
+            null
+        }
+    }
 }
 
 @Composable
-fun rememberMediaStoragePermissionController(): MediaPermissionState {
+fun rememberMediaStoragePermissionController(
+    savedMediaTreeUri: String? = null,
+    onSaveMediaTreeUri: (String?) -> Unit = {}
+): MediaPermissionState {
     val context = LocalContext.current
-    var isGranted by remember {
+    var hasRuntimePermissions by remember {
         mutableStateOf(MediaStoragePermissions.hasMediaPermissions(context))
+    }
+    var hasAudioAccess by remember {
+        mutableStateOf(MediaStoragePermissions.hasAudioPermission(context))
     }
     var hasRequestedOnce by rememberSaveable { mutableStateOf(false) }
     var grantVersion by remember { mutableIntStateOf(0) }
@@ -78,27 +108,53 @@ fun rememberMediaStoragePermissionController(): MediaPermissionState {
     ) { results ->
         hasRequestedOnce = true
         val allGranted = results.values.all { it } || MediaStoragePermissions.hasMediaPermissions(context)
-        isGranted = allGranted
-        if (allGranted) {
+        val audioGranted = MediaStoragePermissions.hasAudioPermission(context)
+        hasRuntimePermissions = allGranted
+        hasAudioAccess = audioGranted
+        if (allGranted || audioGranted) {
+            grantVersion++
+        }
+    }
+
+    val folderPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { pickedUri ->
+        if (pickedUri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    pickedUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            onSaveMediaTreeUri(pickedUri.toString())
             grantVersion++
         }
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        val currentGranted = MediaStoragePermissions.hasMediaPermissions(context)
-        if (currentGranted && !isGranted) {
+        val currentAll = MediaStoragePermissions.hasMediaPermissions(context)
+        val currentAudio = MediaStoragePermissions.hasAudioPermission(context)
+        if ((currentAll && !hasRuntimePermissions) || (currentAudio && !hasAudioAccess)) {
             grantVersion++
         }
-        isGranted = currentGranted
+        hasRuntimePermissions = currentAll
+        hasAudioAccess = currentAudio
     }
 
-    return remember(isGranted, hasRequestedOnce, grantVersion) {
+    val hasSafFolder = !savedMediaTreeUri.isNullOrBlank()
+    val effectiveGranted = hasRuntimePermissions || hasAudioAccess || hasSafFolder
+
+    return remember(effectiveGranted, hasSafFolder, hasRequestedOnce, grantVersion) {
         MediaPermissionState(
-            isGranted = isGranted,
+            isGranted = effectiveGranted,
+            hasSafFolder = hasSafFolder,
             hasRequestedOnce = hasRequestedOnce,
             grantVersion = grantVersion,
             requestPermissions = {
                 launcher.launch(MediaStoragePermissions.requiredPermissions())
+            },
+            pickMediaFolder = {
+                folderPickerLauncher.launch(MediaStoragePermissions.buildAnkiMediaInitialUri())
             },
             openAppSettings = {
                 val intent = Intent(
@@ -115,9 +171,11 @@ fun rememberMediaStoragePermissionController(): MediaPermissionState {
 
 data class MediaPermissionState(
     val isGranted: Boolean,
+    val hasSafFolder: Boolean,
     val hasRequestedOnce: Boolean,
     val grantVersion: Int,
     val requestPermissions: () -> Unit,
+    val pickMediaFolder: () -> Unit,
     val openAppSettings: () -> Unit
 )
 
@@ -158,7 +216,7 @@ fun MediaPermissionBanner(
                         modifier = Modifier.size(20.dp)
                     )
                     Text(
-                        text = "Allow media storage access to play AnkiDroid audio, video, and images.",
+                        text = "Allow media access or link your AnkiDroid/collection.media folder to play audio, video, and images.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                         modifier = Modifier.weight(1f)
@@ -176,6 +234,20 @@ fun MediaPermissionBanner(
                             .testTag("grant_media_permission_button")
                     ) {
                         Text("Allow Media")
+                    }
+                    OutlinedButton(
+                        onClick = permissionState.pickMediaFolder,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("link_media_folder_banner_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.FolderOpen,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(" Link Folder")
                     }
                     if (permissionState.hasRequestedOnce) {
                         OutlinedButton(

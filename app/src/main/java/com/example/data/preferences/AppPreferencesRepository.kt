@@ -55,6 +55,7 @@ class AppPreferencesRepository(
         private val KEY_HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
         private val KEY_SHOW_PROGRESS_BAR = booleanPreferencesKey("show_progress_bar")
         private val KEY_FULL_SCREEN_STUDY = booleanPreferencesKey("full_screen_study")
+        private val KEY_MEDIA_FOLDER_URI = stringPreferencesKey("media_folder_tree_uri")
         private val KEY_HAS_SEEN_WELCOME = booleanPreferencesKey("has_seen_welcome")
         private val KEY_WIDGET_SNAPSHOT = stringPreferencesKey("widget_snapshot_json")
         private val KEY_WIDGET_FIELD_INDEX = intPreferencesKey("widget_field_index")
@@ -85,6 +86,10 @@ class AppPreferencesRepository(
 
     val fullScreenStudyEnabled: Flow<Boolean> = dataStore.data.map { prefs ->
         prefs[KEY_FULL_SCREEN_STUDY] ?: false
+    }
+
+    val mediaFolderTreeUri: Flow<String?> = dataStore.data.map { prefs ->
+        prefs[KEY_MEDIA_FOLDER_URI]
     }
 
     val hasSeenWelcome: Flow<Boolean> = dataStore.data.map { prefs ->
@@ -146,6 +151,16 @@ class AppPreferencesRepository(
     suspend fun setFullScreenStudyEnabled(enabled: Boolean) {
         dataStore.edit { prefs ->
             prefs[KEY_FULL_SCREEN_STUDY] = enabled
+        }
+    }
+
+    suspend fun setMediaFolderTreeUri(uriString: String?) {
+        dataStore.edit { prefs ->
+            if (uriString.isNullOrBlank()) {
+                prefs.remove(KEY_MEDIA_FOLDER_URI)
+            } else {
+                prefs[KEY_MEDIA_FOLDER_URI] = uriString
+            }
         }
     }
 

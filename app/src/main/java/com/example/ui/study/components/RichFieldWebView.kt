@@ -6,6 +6,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
@@ -34,6 +35,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay
@@ -214,6 +216,8 @@ fun RichFieldWebView(
     isFirstField: Boolean,
     mediaPermissionGrantVersion: Int,
     mediaFolderTreeUri: String? = null,
+    hasAllFilesAccess: Boolean = true,
+    onOpenAllFilesAccess: (() -> Unit)? = null,
     onPickMediaFolder: (() -> Unit)? = null,
     onHorizontalDragStart: () -> Unit,
     onHorizontalDrag: (Float) -> Unit,
@@ -404,7 +408,12 @@ fun RichFieldWebView(
                                     .resolveWithDiagnostics(reqUrl, latestTreeUri)
                                     .resolved
                                 if (resolved != null) {
-                                    val stream = mediaResolver.openInputStream(resolved)
+                                    val pfd = mediaResolver.openParcelFileDescriptor(resolved)
+                                    val stream = if (pfd != null) {
+                                        ParcelFileDescriptor.AutoCloseInputStream(pfd)
+                                    } else {
+                                        mediaResolver.openInputStream(resolved)
+                                    }
                                     if (stream != null) {
                                         return WebResourceResponse(resolved.mimeType, null, stream)
                                     }
@@ -657,22 +666,47 @@ fun RichFieldWebView(
                         }
                     }
 
-                    if (oggPlaybackState.needsFolderAccess && onPickMediaFolder != null) {
-                        Button(
-                            onClick = onPickMediaFolder,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .minimumInteractiveComponentSize()
-                                .testTag("link_media_folder_button")
+                    if (oggPlaybackState.needsFolderAccess) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.FolderOpen,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Link collection.media Folder")
+                            if (oggPlaybackState.needsAllFilesAccess && !hasAllFilesAccess && onOpenAllFilesAccess != null) {
+                                Button(
+                                    onClick = onOpenAllFilesAccess,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("audio_all_files_access_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AdminPanelSettings,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("All Files Access")
+                                }
+                            }
+                            if (onPickMediaFolder != null) {
+                                FilledTonalButton(
+                                    onClick = onPickMediaFolder,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("link_media_folder_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.FolderOpen,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Link Folder")
+                                }
+                            }
                         }
                     }
                 }

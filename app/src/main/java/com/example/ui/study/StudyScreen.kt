@@ -303,6 +303,8 @@ fun StudyScreen(
                             onGoodClick = { viewModel.submitReview(AnkiReviewRating.GOOD) },
                             mediaPermissionGrantVersion = mediaPermissionState.grantVersion,
                             mediaFolderTreeUri = mediaFolderTreeUri,
+                            hasAllFilesAccess = mediaPermissionState.hasAllFilesAccess,
+                            onOpenAllFilesAccess = mediaPermissionState.openAllFilesAccessSettings,
                             onPickMediaFolder = mediaPermissionState.pickMediaFolder,
                             modifier = Modifier
                                 .weight(1f)

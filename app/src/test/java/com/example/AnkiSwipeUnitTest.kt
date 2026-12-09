@@ -375,6 +375,16 @@ class AnkiSwipeUnitTest {
         assertTrue(AnkiFieldMediaParser.PAUSE_HTML_AUDIO_JS_SNIPPET.contains(".pause()"))
     }
 
+    @Test
+    fun `AnkiMediaResolver guesses MIME types accurately for ogg, opus, audio, video, and image files`() {
+        assertEquals("audio/ogg", com.example.data.ankidroid.AnkiMediaResolver.guessMimeType("clip.ogg"))
+        assertEquals("audio/opus", com.example.data.ankidroid.AnkiMediaResolver.guessMimeType("voice.opus?v=1"))
+        assertEquals("audio/mpeg", com.example.data.ankidroid.AnkiMediaResolver.guessMimeType("word.mp3"))
+        assertEquals("audio/mp4", com.example.data.ankidroid.AnkiMediaResolver.guessMimeType("sound.m4a"))
+        assertEquals("video/mp4", com.example.data.ankidroid.AnkiMediaResolver.guessMimeType("video.mp4"))
+        assertEquals("image/webp", com.example.data.ankidroid.AnkiMediaResolver.guessMimeType("photo.webp"))
+    }
+
     private open class FakeJvmAnkiRepository : AnkiDroidRepository {
         val submittedReviews = mutableListOf<Pair<Long, AnkiReviewRating>>()
         var lastUpdatedFields: List<String>? = null

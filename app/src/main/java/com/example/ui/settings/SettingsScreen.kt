@@ -35,12 +35,20 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.example.data.ankidroid.AnkiConnectionStatus
 import com.example.data.preferences.ThemeMode
+import com.example.ui.study.components.MediaStoragePermissions
 
 @Composable
 fun SettingsScreen(
@@ -280,9 +288,45 @@ fun SettingsScreen(
                     }
 
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        var allFilesGranted by remember {
+                            mutableStateOf(MediaStoragePermissions.hasAllFilesAccess())
+                        }
+                        LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+                            allFilesGranted = MediaStoragePermissions.hasAllFilesAccess()
+                        }
+                        val context = LocalContext.current
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                            Text(
+                                text = if (allFilesGranted) {
+                                    "All Files Access: Granted (can read AnkiDroid media directly)"
+                                } else {
+                                    "All Files Access: Not granted (required on Android 11+ to read Android/data/com.ichi2.anki/...)"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (allFilesGranted) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.error
+                                }
+                            )
+                            if (!allFilesGranted) {
+                                Button(
+                                    onClick = {
+                                        MediaStoragePermissions.openAllFilesAccessSettings(context)
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("settings_all_files_access_button")
+                                ) {
+                                    Text("Allow All Files Access")
+                                }
+                            }
+                        }
+
                         Text(
                             text = if (mediaFolderTreeUri.isNullOrBlank()) {
-                                "Media folder: Auto-detecting AnkiDroid/collection.media (link manually if audio is blocked on Android 11+)"
+                                "Media folder: Auto-detecting AnkiDroid/collection.media"
                             } else {
                                 "Media folder linked: ${android.net.Uri.parse(mediaFolderTreeUri).lastPathSegment ?: mediaFolderTreeUri}"
                             },

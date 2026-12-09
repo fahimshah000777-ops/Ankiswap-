@@ -74,6 +74,8 @@ fun SwipeFlashcardDeck(
     onGoodClick: (() -> Unit)? = null,
     mediaPermissionGrantVersion: Int = 0,
     mediaFolderTreeUri: String? = null,
+    hasAllFilesAccess: Boolean = true,
+    onOpenAllFilesAccess: (() -> Unit)? = null,
     onPickMediaFolder: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -389,6 +391,8 @@ fun SwipeFlashcardDeck(
                             isFirstField = currentFieldIndex == 0,
                             mediaPermissionGrantVersion = mediaPermissionGrantVersion,
                             mediaFolderTreeUri = mediaFolderTreeUri,
+                            hasAllFilesAccess = hasAllFilesAccess,
+                            onOpenAllFilesAccess = onOpenAllFilesAccess,
                             onPickMediaFolder = onPickMediaFolder,
                             onHorizontalDragStart = ::onDragStartShared,
                             onHorizontalDrag = ::onDragDeltaShared,

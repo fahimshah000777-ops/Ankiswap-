@@ -7,6 +7,7 @@ import android.media.AudioManager
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import com.example.data.ankidroid.AnkiMediaResolver
 import com.example.data.ankidroid.OggAudioSource
 import com.example.data.ankidroid.ResolvedAnkiMedia
@@ -20,7 +21,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -32,7 +32,8 @@ data class OggPlaybackState(
     val isPlaying: Boolean = false,
     val currentFileName: String? = null,
     val errorMessage: String? = null,
-    val needsFolderAccess: Boolean = false
+    val needsFolderAccess: Boolean = false,
+    val needsAllFilesAccess: Boolean = false
 )
 
 class OggAudioPlayer(
@@ -202,10 +203,15 @@ class OggAudioPlayer(
 
         val resolved = diagnostics.resolved
         if (resolved == null) {
-            val message = if (diagnostics.existsButUnreadable) {
-                "Android blocked access to ${source.displayName}. Tap Link Folder to grant media access."
-            } else {
-                "Could not find ${source.displayName} in AnkiDroid/collection.media. Tap Link Folder to pick it."
+            val missingAllFiles = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                !Environment.isExternalStorageManager()
+            val message = when {
+                missingAllFiles ->
+                    "Enable All Files Access to read ${source.displayName} from AnkiDroid/collection.media."
+                diagnostics.existsButUnreadable ->
+                    "Android blocked access to ${source.displayName}. Tap Link Folder to grant media access."
+                else ->
+                    "Could not find ${source.displayName} in AnkiDroid/collection.media."
             }
             if (pendingQueue.isNotEmpty()) {
                 playNextInQueue(generation, mediaTreeUri)
@@ -215,7 +221,8 @@ class OggAudioPlayer(
                     isPreparing = false,
                     isPlaying = false,
                     errorMessage = message,
-                    needsFolderAccess = true
+                    needsFolderAccess = true,
+                    needsAllFilesAccess = missingAllFiles
                 )
             }
             return
@@ -266,30 +273,15 @@ class OggAudioPlayer(
         )
 
         try {
-            when (resolved) {
-                is ResolvedAnkiMedia.LocalFile -> {
-                    FileInputStream(resolved.file).use { fis ->
-                        player.setDataSource(fis.fd)
-                    }
+            val pfd = mediaResolver.openParcelFileDescriptor(resolved)
+            if (pfd != null) {
+                pfd.use { descriptor ->
+                    player.setDataSource(descriptor.fileDescriptor)
                 }
-                is ResolvedAnkiMedia.ContentUri -> {
-                    val afd = appContext.contentResolver.openAssetFileDescriptor(resolved.uri, "r")
-                    if (afd != null) {
-                        afd.use { descriptor ->
-                            if (descriptor.declaredLength >= 0L) {
-                                player.setDataSource(
-                                    descriptor.fileDescriptor,
-                                    descriptor.startOffset,
-                                    descriptor.declaredLength
-                                )
-                            } else {
-                                player.setDataSource(descriptor.fileDescriptor)
-                            }
-                        }
-                    } else {
-                        player.setDataSource(appContext, resolved.uri)
-                    }
-                }
+            } else if (resolved is ResolvedAnkiMedia.ContentUri) {
+                player.setDataSource(appContext, resolved.uri)
+            } else {
+                throw IllegalStateException("Unable to open ParcelFileDescriptor for ${source.displayName}")
             }
             requestAudioFocus()
             player.prepareAsync()

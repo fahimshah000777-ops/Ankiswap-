@@ -2,40 +2,61 @@ package com.example.data.ankidroid
 
 import android.content.ContentUris
 import android.content.Context
-import android.database.Cursor
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.ParcelFileDescriptor
-import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
+import androidx.documentfile.provider.DocumentFile
 import com.ichi2.anki.FlashCardsContract
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
 import java.net.URLDecoder
+import java.text.Normalizer
 import java.util.concurrent.ConcurrentHashMap
 
 sealed interface ResolvedAnkiMedia {
     val mimeType: String
+    val sourceDescription: String
 
     data class LocalFile(
         val file: File,
-        override val mimeType: String
+        override val mimeType: String,
+        override val sourceDescription: String = file.absolutePath
     ) : ResolvedAnkiMedia
 
     data class ContentUri(
         val uri: Uri,
-        override val mimeType: String
+        override val mimeType: String,
+        override val sourceDescription: String = uri.toString()
     ) : ResolvedAnkiMedia
 }
 
 data class MediaLookupDiagnostics(
     val resolved: ResolvedAnkiMedia?,
     val existsButUnreadable: Boolean,
-    val checkedPaths: List<String>
-)
+    val allFilesAccessGranted: Boolean,
+    val checkedPaths: List<String>,
+    val safStatus: String
+) {
+    fun formatDebugSummary(): String = buildString {
+        append("All Files Access: ")
+        append(if (allFilesAccessGranted) "Granted" else "Denied")
+        append('\n')
+        append("SAF: ")
+        append(safStatus)
+        if (checkedPaths.isNotEmpty()) {
+            append('\n')
+            append("Checked:")
+            checkedPaths.forEach { entry ->
+                append("\n• ")
+                append(entry)
+            }
+        }
+    }
+}
 
 class AnkiMediaResolver(context: Context) {
     private val appContext = context.applicationContext
@@ -50,97 +71,134 @@ class AnkiMediaResolver(context: Context) {
         mediaTreeUri: Uri?
     ): MediaLookupDiagnostics {
         val relativePath = normalizeToRelativeMediaPath(rawReference)
+        val baseName = relativePath.substringAfterLast('/')
         val mimeType = guessMimeType(relativePath)
-        val checkedPaths = mutableListOf<String>()
+        val allFilesGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            true
+        }
+        val checkedEntries = mutableListOf<String>()
+        val seenFilePaths = hashSetOf<String>()
         var existsButUnreadable = false
 
-        // 1. User-linked SAF Document Tree URI (if selected)
-        if (mediaTreeUri != null) {
-            resolveFromSafTree(mediaTreeUri, relativePath)?.let { docUri ->
-                return MediaLookupDiagnostics(
-                    resolved = ResolvedAnkiMedia.ContentUri(docUri, mimeType),
+        fun tryLocalCandidate(candidate: File): MediaLookupDiagnostics? {
+            if (!seenFilePaths.add(candidate.absolutePath)) return null
+            val exists = candidate.exists()
+            val canRead = exists && candidate.isFile && candidate.canRead()
+            val length = if (canRead) candidate.length() else -1L
+            return if (exists && canRead && length > 0L) {
+                checkedEntries.add("${candidate.absolutePath} (found, ${length}B)")
+                MediaLookupDiagnostics(
+                    resolved = ResolvedAnkiMedia.LocalFile(
+                        file = candidate,
+                        mimeType = mimeType,
+                        sourceDescription = candidate.absolutePath
+                    ),
                     existsButUnreadable = false,
-                    checkedPaths = checkedPaths
+                    allFilesAccessGranted = allFilesGranted,
+                    checkedPaths = checkedEntries,
+                    safStatus = if (mediaTreeUri == null) "Not checked (found locally)" else "Skipped (found locally): $mediaTreeUri"
+                )
+            } else {
+                val status = when {
+                    exists && !canRead -> {
+                        existsButUnreadable = true
+                        "exists, unreadable"
+                    }
+                    exists && length == 0L -> "exists, empty (0B)"
+                    else -> "not found"
+                }
+                checkedEntries.add("${candidate.absolutePath} ($status)")
+                null
+            }
+        }
+
+        // Direct custom file path if caller passed something outside standard candidate directories
+        val directCandidate = extractDirectFileCandidate(rawReference)
+        val standardDirs = orderedCandidateDirectories()
+        val standardPathsSet = standardDirs.map { File(it, relativePath).absolutePath }.toSet()
+        if (directCandidate != null && directCandidate.absolutePath !in standardPathsSet) {
+            tryLocalCandidate(directCandidate)?.let { return it }
+        }
+
+        // a) /storage/emulated/0/AnkiDroid/collection.media/$filename
+        // b) /storage/emulated/0/Android/data/com.ichi2.anki/files/AnkiDroid/collection.media/$filename
+        // c) /storage/emulated/0/Android/data/com.ichi2.anki.debug/files/AnkiDroid/collection.media/$filename
+        for (dir in primaryCandidateDirectories()) {
+            tryLocalCandidate(File(dir, relativePath))?.let { return it }
+            if (baseName != relativePath && baseName.isNotBlank()) {
+                tryLocalCandidate(File(dir, baseName))?.let { return it }
+            }
+        }
+
+        // d) SAF DocumentFile (both selected root and child "collection.media" subfolder)
+        var safStatus = "Not linked"
+        if (mediaTreeUri != null) {
+            val safResult = resolveFromSafTree(mediaTreeUri, relativePath, baseName)
+            safStatus = safResult.statusDescription
+            safResult.uri?.let { docUri ->
+                return MediaLookupDiagnostics(
+                    resolved = ResolvedAnkiMedia.ContentUri(
+                        uri = docUri,
+                        mimeType = mimeType,
+                        sourceDescription = "SAF ($docUri)"
+                    ),
+                    existsButUnreadable = false,
+                    allFilesAccessGranted = allFilesGranted,
+                    checkedPaths = checkedEntries,
+                    safStatus = safStatus
                 )
             }
         }
 
-        // 2. Direct absolute path candidate if caller passed a custom file:// or /... path
-        val directCandidate = extractDirectFileCandidate(rawReference)
-        if (directCandidate != null) {
-            checkedPaths.add(directCandidate.absolutePath)
-            if (directCandidate.exists()) {
-                if (directCandidate.isFile && directCandidate.canRead() && directCandidate.length() > 0L) {
-                    return MediaLookupDiagnostics(
-                        resolved = ResolvedAnkiMedia.LocalFile(directCandidate, mimeType),
-                        existsButUnreadable = false,
-                        checkedPaths = checkedPaths
-                    )
-                } else {
-                    existsButUnreadable = true
-                }
-            }
-        }
-
-        // 3. Common AnkiDroid media paths in exact priority order:
-        //    - /storage/emulated/0/AnkiDroid/collection.media/
-        //    - /storage/emulated/0/Android/data/com.ichi2.anki/files/AnkiDroid/collection.media/
-        //    - (and variants/Documents/Download)
-        val candidateDirs = orderedCandidateDirectories()
-        val baseName = relativePath.substringAfterLast('/')
-        for (dir in candidateDirs) {
-            val candidate = File(dir, relativePath)
-            checkedPaths.add(candidate.absolutePath)
-            if (candidate.exists()) {
-                if (candidate.isFile && candidate.canRead() && candidate.length() > 0L) {
-                    return MediaLookupDiagnostics(
-                        resolved = ResolvedAnkiMedia.LocalFile(candidate, mimeType),
-                        existsButUnreadable = false,
-                        checkedPaths = checkedPaths
-                    )
-                } else {
-                    existsButUnreadable = true
-                }
-            }
+        // Fallback directories (other AnkiDroid variants .A/.B, Documents, Download)
+        for (dir in secondaryCandidateDirectories()) {
+            tryLocalCandidate(File(dir, relativePath))?.let { return it }
             if (baseName != relativePath && baseName.isNotBlank()) {
-                val baseCandidate = File(dir, baseName)
-                checkedPaths.add(baseCandidate.absolutePath)
-                if (baseCandidate.exists()) {
-                    if (baseCandidate.isFile && baseCandidate.canRead() && baseCandidate.length() > 0L) {
-                        return MediaLookupDiagnostics(
-                            resolved = ResolvedAnkiMedia.LocalFile(baseCandidate, mimeType),
-                            existsButUnreadable = false,
-                            checkedPaths = checkedPaths
-                        )
-                    } else {
-                        existsButUnreadable = true
-                    }
-                }
+                tryLocalCandidate(File(dir, baseName))?.let { return it }
             }
         }
 
-        // 4. Attempt querying / opening AnkiDroid's official ContentProvider media URI if available
+        // Fallback: AnkiDroid official ContentProvider AnkiMedia URI
         resolveFromAnkiContentProvider(relativePath, baseName)?.let { providerUri ->
+            checkedEntries.add("ContentProvider ${FlashCardsContract.AnkiMedia.CONTENT_URI} (found)")
             return MediaLookupDiagnostics(
-                resolved = ResolvedAnkiMedia.ContentUri(providerUri, mimeType),
+                resolved = ResolvedAnkiMedia.ContentUri(
+                    uri = providerUri,
+                    mimeType = mimeType,
+                    sourceDescription = "AnkiMedia ContentProvider ($providerUri)"
+                ),
                 existsButUnreadable = false,
-                checkedPaths = checkedPaths
+                allFilesAccessGranted = allFilesGranted,
+                checkedPaths = checkedEntries,
+                safStatus = safStatus
             )
         }
+        checkedEntries.add("${FlashCardsContract.AnkiMedia.CONTENT_URI} (not exposed/not found)")
 
-        // 5. MediaStore query fallback (works when files are indexed by Android MediaStore)
+        // Fallback: MediaStore query
         resolveFromMediaStore(baseName.ifBlank { relativePath })?.let { storeUri ->
+            checkedEntries.add("MediaStore (found: $storeUri)")
             return MediaLookupDiagnostics(
-                resolved = ResolvedAnkiMedia.ContentUri(storeUri, mimeType),
+                resolved = ResolvedAnkiMedia.ContentUri(
+                    uri = storeUri,
+                    mimeType = mimeType,
+                    sourceDescription = "MediaStore ($storeUri)"
+                ),
                 existsButUnreadable = false,
-                checkedPaths = checkedPaths
+                allFilesAccessGranted = allFilesGranted,
+                checkedPaths = checkedEntries,
+                safStatus = safStatus
             )
         }
 
         return MediaLookupDiagnostics(
             resolved = null,
             existsButUnreadable = existsButUnreadable,
-            checkedPaths = checkedPaths
+            allFilesAccessGranted = allFilesGranted,
+            checkedPaths = checkedEntries,
+            safStatus = safStatus
         )
     }
 
@@ -164,7 +222,7 @@ class AnkiMediaResolver(context: Context) {
         }.getOrNull()
     }
 
-    internal fun orderedCandidateDirectories(): List<File> {
+    internal fun primaryCandidateDirectories(): List<File> {
         val dirs = linkedSetOf<File>()
         @Suppress("DEPRECATION")
         val extRoot = runCatching { Environment.getExternalStorageDirectory() }.getOrNull()
@@ -173,17 +231,31 @@ class AnkiMediaResolver(context: Context) {
             extRoot
         ).distinctBy { it.absolutePath }
 
-        // Priority 1: /storage/emulated/0/AnkiDroid/collection.media/
+        // a) /storage/emulated/0/AnkiDroid/collection.media/
         for (root in roots) {
             dirs.add(File(root, "AnkiDroid/collection.media"))
         }
-        // Priority 2: /storage/emulated/0/Android/data/com.ichi2.anki/files/AnkiDroid/collection.media/
+        // b) /storage/emulated/0/Android/data/com.ichi2.anki/files/AnkiDroid/collection.media/
         for (root in roots) {
             dirs.add(File(root, "Android/data/com.ichi2.anki/files/AnkiDroid/collection.media"))
         }
-        // Priority 3: Other AnkiDroid package variants and common user folders
+        // c) /storage/emulated/0/Android/data/com.ichi2.anki.debug/files/AnkiDroid/collection.media/
         for (root in roots) {
             dirs.add(File(root, "Android/data/com.ichi2.anki.debug/files/AnkiDroid/collection.media"))
+        }
+        return dirs.toList()
+    }
+
+    internal fun secondaryCandidateDirectories(): List<File> {
+        val dirs = linkedSetOf<File>()
+        @Suppress("DEPRECATION")
+        val extRoot = runCatching { Environment.getExternalStorageDirectory() }.getOrNull()
+        val roots = listOfNotNull(
+            File("/storage/emulated/0"),
+            extRoot
+        ).distinctBy { it.absolutePath }
+
+        for (root in roots) {
             dirs.add(File(root, "Android/data/com.ichi2.anki.A/files/AnkiDroid/collection.media"))
             dirs.add(File(root, "Android/data/com.ichi2.anki.B/files/AnkiDroid/collection.media"))
             dirs.add(File(root, "AnkiDroid"))
@@ -191,6 +263,147 @@ class AnkiMediaResolver(context: Context) {
             dirs.add(File(root, "Download/AnkiDroid/collection.media"))
         }
         return dirs.toList()
+    }
+
+    internal fun orderedCandidateDirectories(): List<File> {
+        return primaryCandidateDirectories() + secondaryCandidateDirectories()
+    }
+
+    private data class SafLookupResult(
+        val uri: Uri?,
+        val statusDescription: String
+    )
+
+    private fun resolveFromSafTree(
+        treeUri: Uri,
+        relativePath: String,
+        baseName: String
+    ): SafLookupResult {
+        val cacheKey = "${treeUri}::$relativePath"
+        safUriCache[cacheKey]?.let { cached ->
+            if (isUriReadable(cached)) {
+                return SafLookupResult(
+                    uri = cached,
+                    statusDescription = "Matched cached SAF document ($cached)"
+                )
+            }
+            safUriCache.remove(cacheKey)
+        }
+
+        val pickedDir = runCatching { DocumentFile.fromTreeUri(appContext, treeUri) }.getOrNull()
+            ?: return SafLookupResult(
+                uri = null,
+                statusDescription = "Invalid SAF tree URI: $treeUri"
+            )
+
+        val rootName = pickedDir.name ?: treeUri.lastPathSegment ?: "root"
+        val canReadRoot = runCatching { pickedDir.canRead() }.getOrDefault(false)
+        if (!pickedDir.exists() || !canReadRoot) {
+            return SafLookupResult(
+                uri = null,
+                statusDescription = "Linked '$rootName' ($treeUri) is unreadable (exists=${pickedDir.exists()}, canRead=$canReadRoot). Re-link folder."
+            )
+        }
+
+        // 1. Check selected root DocumentFile directly
+        findInDocumentTree(pickedDir, relativePath, baseName)?.let { match ->
+            safUriCache[cacheKey] = match.uri
+            return SafLookupResult(
+                uri = match.uri,
+                statusDescription = "Found in SAF root '$rootName': ${match.uri}"
+            )
+        }
+
+        // 2. Check child folder named "collection.media": pickedDir.findFile("collection.media")
+        val collectionMediaDir = findDirectoryIgnoreCase(pickedDir, "collection.media")
+        if (collectionMediaDir != null) {
+            findInDocumentTree(collectionMediaDir, relativePath, baseName)?.let { match ->
+                safUriCache[cacheKey] = match.uri
+                return SafLookupResult(
+                    uri = match.uri,
+                    statusDescription = "Found in SAF '$rootName/collection.media': ${match.uri}"
+                )
+            }
+        }
+
+        // 3. Also check AnkiDroid/collection.media in case user picked top-level storage root
+        val nestedCollectionMediaDir = findDirectoryIgnoreCase(pickedDir, "AnkiDroid")
+            ?.let { findDirectoryIgnoreCase(it, "collection.media") }
+        if (nestedCollectionMediaDir != null) {
+            findInDocumentTree(nestedCollectionMediaDir, relativePath, baseName)?.let { match ->
+                safUriCache[cacheKey] = match.uri
+                return SafLookupResult(
+                    uri = match.uri,
+                    statusDescription = "Found in SAF '$rootName/AnkiDroid/collection.media': ${match.uri}"
+                )
+            }
+        }
+
+        val rootChildCount = runCatching { pickedDir.listFiles().size }.getOrDefault(-1)
+        val mediaChildInfo = if (collectionMediaDir != null) {
+            val mediaCount = runCatching { collectionMediaDir.listFiles().size }.getOrDefault(-1)
+            "collection.media subfolder found ($mediaCount items)"
+        } else {
+            "no collection.media subfolder"
+        }
+
+        return SafLookupResult(
+            uri = null,
+            statusDescription = "Checked SAF '$rootName' ($rootChildCount items, $mediaChildInfo, URI=$treeUri) — '$baseName' not found"
+        )
+    }
+
+    private fun findInDocumentTree(
+        dir: DocumentFile,
+        relativePath: String,
+        baseName: String
+    ): DocumentFile? {
+        val segments = relativePath.split('/').filter { it.isNotBlank() }
+        if (segments.isEmpty()) return null
+
+        // First try fast DocumentFile.findFile path walk
+        var current: DocumentFile? = dir
+        for (i in 0 until segments.lastIndex) {
+            current = current?.let { findDirectoryIgnoreCase(it, segments[i]) } ?: break
+        }
+        if (current != null && segments.size > 1) {
+            findFileFlexible(current, segments.last())?.let { return it }
+        }
+
+        // Try direct baseName / single-segment lookup on dir
+        val targetName = baseName.ifBlank { segments.last() }
+        return findFileFlexible(dir, targetName)
+    }
+
+    private fun findDirectoryIgnoreCase(parent: DocumentFile, dirName: String): DocumentFile? {
+        val direct = runCatching { parent.findFile(dirName) }.getOrNull()
+        if (direct != null && direct.isDirectory) return direct
+
+        val normalizedTarget = normalizeNameForMatch(dirName)
+        return runCatching { parent.listFiles() }.getOrNull()?.firstOrNull { child ->
+            child.isDirectory && normalizeNameForMatch(child.name.orEmpty()).equals(normalizedTarget, ignoreCase = true)
+        }
+    }
+
+    private fun findFileFlexible(parent: DocumentFile, fileName: String): DocumentFile? {
+        // Fast path via DocumentFile.findFile(filename)
+        val exact = runCatching { parent.findFile(fileName) }.getOrNull()
+        if (exact != null && exact.isFile && isUriReadable(exact.uri)) {
+            return exact
+        }
+
+        // Fallback scan for case differences or NFC/NFD Unicode normalization differences
+        val normalizedTarget = normalizeNameForMatch(fileName)
+        val children = runCatching { parent.listFiles() }.getOrNull() ?: return null
+        val matched = children.firstOrNull { child ->
+            !child.isDirectory &&
+                normalizeNameForMatch(child.name.orEmpty()).equals(normalizedTarget, ignoreCase = true)
+        }
+        return matched?.takeIf { isUriReadable(it.uri) }
+    }
+
+    private fun normalizeNameForMatch(name: String): String {
+        return Normalizer.normalize(name.trim(), Normalizer.Form.NFC)
     }
 
     private fun resolveFromAnkiContentProvider(relativePath: String, baseName: String): Uri? {
@@ -210,7 +423,6 @@ class AnkiMediaResolver(context: Context) {
             }
         }
 
-        // Also probe query on AnkiMedia.CONTENT_URI in case a provider exposes a file_uri / _data row
         return runCatching {
             appContext.contentResolver.query(
                 FlashCardsContract.AnkiMedia.CONTENT_URI,
@@ -231,7 +443,7 @@ class AnkiMediaResolver(context: Context) {
         val trimmed = rawReference.trim()
         val path = when {
             trimmed.startsWith("file://", ignoreCase = true) -> {
-                decodePathSafely(Uri.parse(trimmed).path ?: trimmed.removePrefix("file://"))
+                decodePathSafely(Uri.parse(trimmed).encodedPath ?: trimmed.removePrefix("file://"))
             }
             trimmed.startsWith("/") -> decodePathSafely(trimmed)
             else -> return null
@@ -241,16 +453,22 @@ class AnkiMediaResolver(context: Context) {
 
     internal fun normalizeToRelativeMediaPath(rawReference: String): String {
         val trimmed = rawReference.trim()
-        val stripped = when {
+        val strippedWithoutQueryOrFragment = when {
             trimmed.startsWith("file://", ignoreCase = true) -> {
-                Uri.parse(trimmed).path ?: trimmed.removePrefix("file://")
+                Uri.parse(trimmed).encodedPath ?: trimmed.removePrefix("file://")
             }
             trimmed.startsWith(AnkiFieldMediaParser.ANKI_MEDIA_VIRTUAL_HOST_BASE, ignoreCase = true) -> {
                 trimmed.removePrefix(AnkiFieldMediaParser.ANKI_MEDIA_VIRTUAL_HOST_BASE)
+                    .substringBefore('?')
+                    .substringBefore('#')
+            }
+            trimmed.startsWith("http://", ignoreCase = true) ||
+                trimmed.startsWith("https://", ignoreCase = true) -> {
+                trimmed.substringBefore('?').substringBefore('#')
             }
             else -> trimmed
         }
-        val decoded = decodePathSafely(stripped)
+        val decoded = decodePathSafely(strippedWithoutQueryOrFragment)
         val marker = "collection.media/"
         val markerIdx = decoded.indexOf(marker, ignoreCase = true)
         val relative = if (markerIdx >= 0) {
@@ -258,129 +476,13 @@ class AnkiMediaResolver(context: Context) {
         } else {
             decoded
         }
-        return relative.trimStart('/').substringBefore('?').substringBefore('#')
+        return relative.trimStart('/')
     }
 
     private fun decodePathSafely(value: String): String {
         return runCatching {
             URLDecoder.decode(value.replace("+", "%2B"), "UTF-8")
         }.getOrDefault(value)
-    }
-
-    private fun resolveFromSafTree(treeUri: Uri, relativePath: String): Uri? {
-        val cacheKey = "${treeUri}::$relativePath"
-        safUriCache[cacheKey]?.let { cached ->
-            if (isUriReadable(cached)) return cached
-            safUriCache.remove(cacheKey)
-        }
-
-        val rootDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
-            ?: return null
-
-        findSafDescendant(treeUri, rootDocId, relativePath)?.let { uri ->
-            safUriCache[cacheKey] = uri
-            return uri
-        }
-
-        val subCollectionDocId = findChildDirectoryDocId(treeUri, rootDocId, "collection.media")
-        if (subCollectionDocId != null) {
-            findSafDescendant(treeUri, subCollectionDocId, relativePath)?.let { uri ->
-                safUriCache[cacheKey] = uri
-                return uri
-            }
-        }
-
-        val baseName = relativePath.substringAfterLast('/')
-        if (baseName != relativePath && baseName.isNotBlank()) {
-            findSafDescendant(treeUri, rootDocId, baseName)?.let { uri ->
-                safUriCache[cacheKey] = uri
-                return uri
-            }
-            if (subCollectionDocId != null) {
-                findSafDescendant(treeUri, subCollectionDocId, baseName)?.let { uri ->
-                    safUriCache[cacheKey] = uri
-                    return uri
-                }
-            }
-        }
-
-        return null
-    }
-
-    private fun findSafDescendant(treeUri: Uri, startDocId: String, relativePath: String): Uri? {
-        val segments = relativePath.split('/').filter { it.isNotBlank() }
-        if (segments.isEmpty()) return null
-
-        var currentDocId = startDocId
-        for (i in 0 until segments.lastIndex) {
-            currentDocId = findChildDirectoryDocId(treeUri, currentDocId, segments[i]) ?: return null
-        }
-        val targetName = segments.last()
-        return findChildFileUri(treeUri, currentDocId, targetName)
-    }
-
-    private fun findChildDirectoryDocId(treeUri: Uri, parentDocId: String, dirName: String): String? {
-        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
-        val projection = arrayOf(
-            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-            DocumentsContract.Document.COLUMN_MIME_TYPE
-        )
-        return queryChildren(childrenUri, projection) { cursor ->
-            val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-            val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-            val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
-            while (cursor.moveToNext()) {
-                val name = if (nameIdx >= 0) cursor.getString(nameIdx) else null
-                val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) else null
-                if (name.equals(dirName, ignoreCase = true) &&
-                    mime == DocumentsContract.Document.MIME_TYPE_DIR &&
-                    idIdx >= 0
-                ) {
-                    return@queryChildren cursor.getString(idIdx)
-                }
-            }
-            null
-        }
-    }
-
-    private fun findChildFileUri(treeUri: Uri, parentDocId: String, fileName: String): Uri? {
-        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
-        val projection = arrayOf(
-            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-            DocumentsContract.Document.COLUMN_MIME_TYPE
-        )
-        val docId = queryChildren(childrenUri, projection) { cursor ->
-            val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-            val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-            val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
-            while (cursor.moveToNext()) {
-                val name = if (nameIdx >= 0) cursor.getString(nameIdx) else null
-                val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) else null
-                if (mime != DocumentsContract.Document.MIME_TYPE_DIR &&
-                    name.equals(fileName, ignoreCase = true) &&
-                    idIdx >= 0
-                ) {
-                    return@queryChildren cursor.getString(idIdx)
-                }
-            }
-            null
-        } ?: return null
-
-        return DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-    }
-
-    private inline fun <T> queryChildren(
-        uri: Uri,
-        projection: Array<String>,
-        crossinline block: (Cursor) -> T?
-    ): T? {
-        return runCatching {
-            appContext.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
-                block(cursor)
-            }
-        }.getOrNull()
     }
 
     private fun resolveFromMediaStore(fileName: String): Uri? {

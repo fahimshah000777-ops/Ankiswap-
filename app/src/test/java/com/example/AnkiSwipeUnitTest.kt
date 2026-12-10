@@ -385,6 +385,26 @@ class AnkiSwipeUnitTest {
         assertEquals("image/webp", com.example.data.ankidroid.AnkiMediaResolver.guessMimeType("photo.webp"))
     }
 
+    @Test
+    fun `MediaLookupDiagnostics formats All Files Access, SAF status, and checked paths clearly`() {
+        val diag = com.example.data.ankidroid.MediaLookupDiagnostics(
+            resolved = null,
+            existsButUnreadable = false,
+            allFilesAccessGranted = false,
+            checkedPaths = listOf(
+                "/storage/emulated/0/AnkiDroid/collection.media/voice.ogg (not found)",
+                "/storage/emulated/0/Android/data/com.ichi2.anki/files/AnkiDroid/collection.media/voice.ogg (not found)",
+                "/storage/emulated/0/Android/data/com.ichi2.anki.debug/files/AnkiDroid/collection.media/voice.ogg (not found)"
+            ),
+            safStatus = "Checked SAF 'AnkiDroid' (collection.media subfolder found, 'voice.ogg' not found)"
+        )
+        val summary = diag.formatDebugSummary()
+        assertTrue(summary.contains("All Files Access: Denied"))
+        assertTrue(summary.contains("SAF: Checked SAF 'AnkiDroid'"))
+        assertTrue(summary.contains("/storage/emulated/0/Android/data/com.ichi2.anki/files/AnkiDroid/collection.media/voice.ogg"))
+        assertTrue(summary.contains("/storage/emulated/0/Android/data/com.ichi2.anki.debug/files/AnkiDroid/collection.media/voice.ogg"))
+    }
+
     private open class FakeJvmAnkiRepository : AnkiDroidRepository {
         val submittedReviews = mutableListOf<Pair<Long, AnkiReviewRating>>()
         var lastUpdatedFields: List<String>? = null

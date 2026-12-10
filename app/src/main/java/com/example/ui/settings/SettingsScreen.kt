@@ -319,7 +319,7 @@ fun SettingsScreen(
                                         .minimumInteractiveComponentSize()
                                         .testTag("settings_all_files_access_button")
                                 ) {
-                                    Text("Allow All Files Access")
+                                    Text("Grant All Files Access")
                                 }
                             }
                         }

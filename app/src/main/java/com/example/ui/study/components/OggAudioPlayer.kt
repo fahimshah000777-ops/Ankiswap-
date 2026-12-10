@@ -8,6 +8,7 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.ParcelFileDescriptor
 import com.example.data.ankidroid.AnkiMediaResolver
 import com.example.data.ankidroid.OggAudioSource
 import com.example.data.ankidroid.ResolvedAnkiMedia
@@ -32,6 +33,7 @@ data class OggPlaybackState(
     val isPlaying: Boolean = false,
     val currentFileName: String? = null,
     val errorMessage: String? = null,
+    val debugDetails: String? = null,
     val needsFolderAccess: Boolean = false,
     val needsAllFilesAccess: Boolean = false
 )
@@ -48,6 +50,7 @@ class OggAudioPlayer(
     val playbackState: StateFlow<OggPlaybackState> = _playbackState.asStateFlow()
 
     private var mediaPlayer: MediaPlayer? = null
+    private var activePfd: ParcelFileDescriptor? = null
     private var focusRequest: AudioFocusRequest? = null
     private val pendingQueue = ArrayDeque<OggAudioSource>()
     private var lastSources: List<OggAudioSource> = emptyList()
@@ -72,7 +75,9 @@ class OggAudioPlayer(
             isPlaying = false,
             currentFileName = sources.first().displayName,
             errorMessage = null,
-            needsFolderAccess = false
+            debugDetails = null,
+            needsFolderAccess = false,
+            needsAllFilesAccess = false
         )
         playNextInQueue(sessionGeneration, mediaTreeUri)
     }
@@ -107,15 +112,22 @@ class OggAudioPlayer(
     }
 
     private fun releaseCurrentPlayer() {
-        val current = mediaPlayer ?: return
+        val current = mediaPlayer
         mediaPlayer = null
-        runCatching {
-            if (current.isPlaying) {
-                current.stop()
+        if (current != null) {
+            runCatching {
+                if (current.isPlaying) {
+                    current.stop()
+                }
             }
+            runCatching { current.reset() }
+            runCatching { current.release() }
         }
-        runCatching { current.reset() }
-        runCatching { current.release() }
+        val pfdToClose = activePfd
+        activePfd = null
+        if (pfdToClose != null) {
+            runCatching { pfdToClose.close() }
+        }
     }
 
     private fun requestAudioFocus() {
@@ -167,7 +179,9 @@ class OggAudioPlayer(
                 isPreparing = false,
                 isPlaying = false,
                 errorMessage = null,
-                needsFolderAccess = false
+                debugDetails = null,
+                needsFolderAccess = false,
+                needsAllFilesAccess = false
             )
             return
         }
@@ -179,7 +193,9 @@ class OggAudioPlayer(
             isPlaying = false,
             currentFileName = next.displayName,
             errorMessage = null,
-            needsFolderAccess = false
+            debugDetails = null,
+            needsFolderAccess = false,
+            needsAllFilesAccess = false
         )
 
         scope.launch {
@@ -207,11 +223,11 @@ class OggAudioPlayer(
                 !Environment.isExternalStorageManager()
             val message = when {
                 missingAllFiles ->
-                    "Enable All Files Access to read ${source.displayName} from AnkiDroid/collection.media."
+                    "Could not find ${source.displayName} (All Files Access not granted)."
                 diagnostics.existsButUnreadable ->
-                    "Android blocked access to ${source.displayName}. Tap Link Folder to grant media access."
+                    "Could not read ${source.displayName} (Android blocked folder access)."
                 else ->
-                    "Could not find ${source.displayName} in AnkiDroid/collection.media."
+                    "Could not find ${source.displayName}."
             }
             if (pendingQueue.isNotEmpty()) {
                 playNextInQueue(generation, mediaTreeUri)
@@ -221,6 +237,7 @@ class OggAudioPlayer(
                     isPreparing = false,
                     isPlaying = false,
                     errorMessage = message,
+                    debugDetails = diagnostics.formatDebugSummary(),
                     needsFolderAccess = true,
                     needsAllFilesAccess = missingAllFiles
                 )
@@ -263,11 +280,25 @@ class OggAudioPlayer(
                                 allowTempFileFallback = false
                             )
                         } else {
-                            handleSourceFailure(source, errMsg, needsFolder = false, generation, mediaTreeUri)
+                            handleSourceFailure(
+                                source = source,
+                                errMsg = errMsg,
+                                debugDetails = "Resolved: ${resolved.sourceDescription}",
+                                needsFolder = false,
+                                generation = generation,
+                                mediaTreeUri = mediaTreeUri
+                            )
                         }
                     }
                 } else {
-                    handleSourceFailure(source, errMsg, needsFolder = false, generation, mediaTreeUri)
+                    handleSourceFailure(
+                        source = source,
+                        errMsg = errMsg,
+                        debugDetails = "Resolved: ${resolved.sourceDescription}",
+                        needsFolder = false,
+                        generation = generation,
+                        mediaTreeUri = mediaTreeUri
+                    )
                 }
             }
         )
@@ -275,9 +306,8 @@ class OggAudioPlayer(
         try {
             val pfd = mediaResolver.openParcelFileDescriptor(resolved)
             if (pfd != null) {
-                pfd.use { descriptor ->
-                    player.setDataSource(descriptor.fileDescriptor)
-                }
+                activePfd = pfd
+                player.setDataSource(pfd.fileDescriptor)
             } else if (resolved is ResolvedAnkiMedia.ContentUri) {
                 player.setDataSource(appContext, resolved.uri)
             } else {
@@ -304,6 +334,7 @@ class OggAudioPlayer(
             handleSourceFailure(
                 source = source,
                 errMsg = t.localizedMessage ?: "Failed to load ${source.displayName}.",
+                debugDetails = "Resolved: ${resolved.sourceDescription}",
                 needsFolder = false,
                 generation = generation,
                 mediaTreeUri = mediaTreeUri
@@ -351,7 +382,14 @@ class OggAudioPlayer(
                             allowTempFileFallback = false
                         )
                     } else {
-                        handleSourceFailure(source, errMsg, needsFolder = false, generation, mediaTreeUri)
+                        handleSourceFailure(
+                            source = source,
+                            errMsg = errMsg,
+                            debugDetails = "URL: ${source.uriOrPath}",
+                            needsFolder = false,
+                            generation = generation,
+                            mediaTreeUri = mediaTreeUri
+                        )
                     }
                 }
             }
@@ -384,6 +422,7 @@ class OggAudioPlayer(
                 handleSourceFailure(
                     source = source,
                     errMsg = t.localizedMessage ?: "Unable to stream ${source.displayName}.",
+                    debugDetails = "URL: ${source.uriOrPath}",
                     needsFolder = false,
                     generation = generation,
                     mediaTreeUri = mediaTreeUri
@@ -416,7 +455,9 @@ class OggAudioPlayer(
                 isPlaying = true,
                 currentFileName = source.displayName,
                 errorMessage = null,
-                needsFolderAccess = false
+                debugDetails = null,
+                needsFolderAccess = false,
+                needsAllFilesAccess = false
             )
             runCatching {
                 preparedPlayer.setVolume(1.0f, 1.0f)
@@ -450,6 +491,7 @@ class OggAudioPlayer(
     private fun handleSourceFailure(
         source: OggAudioSource,
         errMsg: String,
+        debugDetails: String?,
         needsFolder: Boolean,
         generation: Int,
         mediaTreeUri: Uri?
@@ -463,6 +505,7 @@ class OggAudioPlayer(
                 isPreparing = false,
                 isPlaying = false,
                 errorMessage = errMsg,
+                debugDetails = debugDetails,
                 needsFolderAccess = needsFolder
             )
         }

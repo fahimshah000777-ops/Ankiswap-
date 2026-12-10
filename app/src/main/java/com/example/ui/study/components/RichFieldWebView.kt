@@ -6,6 +6,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.net.Uri
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.view.MotionEvent
 import android.view.VelocityTracker
@@ -21,17 +22,23 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
@@ -207,6 +214,7 @@ private data class LoadedWebPayload(
     val textHex: String
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun RichFieldWebView(
@@ -275,6 +283,10 @@ fun RichFieldWebView(
     val mediaResolver = remember(context) { AnkiMediaResolver(context) }
     val oggAudioPlayer = remember(context, mediaResolver) { OggAudioPlayer(context, mediaResolver) }
     val oggPlaybackState by oggAudioPlayer.playbackState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(mediaPermissionGrantVersion, parsedTreeUri) {
+        mediaResolver.clearCache()
+    }
 
     LaunchedEffect(
         cardKey,
@@ -615,16 +627,6 @@ fun RichFieldWebView(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                val err = oggPlaybackState.errorMessage
-                                if (!err.isNullOrBlank()) {
-                                    Text(
-                                        text = err,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.error,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
                             }
                         }
 
@@ -666,45 +668,80 @@ fun RichFieldWebView(
                         }
                     }
 
-                    if (oggPlaybackState.needsFolderAccess) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    val err = oggPlaybackState.errorMessage
+                    if (!err.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("audio_error_debug_box")
                         ) {
-                            if (oggPlaybackState.needsAllFilesAccess && !hasAllFilesAccess && onOpenAllFilesAccess != null) {
-                                Button(
-                                    onClick = onOpenAllFilesAccess,
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("audio_all_files_access_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.AdminPanelSettings,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = err,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                                val details = oggPlaybackState.debugDetails
+                                if (!details.isNullOrBlank()) {
+                                    Text(
+                                        text = details,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.9f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 110.dp)
+                                            .verticalScroll(rememberScrollState())
                                     )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("All Files Access")
                                 }
-                            }
-                            if (onPickMediaFolder != null) {
-                                FilledTonalButton(
-                                    onClick = onPickMediaFolder,
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("link_media_folder_button")
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.FolderOpen,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Link Folder")
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                                        !hasAllFilesAccess &&
+                                        onOpenAllFilesAccess != null
+                                    ) {
+                                        Button(
+                                            onClick = onOpenAllFilesAccess,
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("audio_all_files_access_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.AdminPanelSettings,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Grant All Files Access")
+                                        }
+                                    }
+                                    if (onPickMediaFolder != null) {
+                                        FilledTonalButton(
+                                            onClick = onPickMediaFolder,
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("link_media_folder_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.FolderOpen,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Link Folder")
+                                        }
+                                    }
                                 }
                             }
                         }

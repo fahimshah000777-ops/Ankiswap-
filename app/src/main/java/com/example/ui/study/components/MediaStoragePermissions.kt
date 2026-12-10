@@ -287,7 +287,7 @@ fun MediaPermissionBanner(
                     )
                     Text(
                         text = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !permissionState.hasAllFilesAccess) {
-                            "Grant All Files Access so AnkiSwipe can directly read AnkiDroid's collection.media audio, video, and images."
+                            "Grant All Files Access so AnkiSwipe can directly read AnkiDroid/collection.media and Android/data audio, video, and images."
                         } else {
                             "Allow media storage access or link your AnkiDroid/collection.media folder to play card media."
                         },
@@ -314,7 +314,7 @@ fun MediaPermissionBanner(
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Allow All Files Access")
+                            Text("Grant All Files Access")
                         }
                     }
 

@@ -405,6 +405,29 @@ class AnkiSwipeUnitTest {
         assertTrue(summary.contains("/storage/emulated/0/Android/data/com.ichi2.anki.debug/files/AnkiDroid/collection.media/voice.ogg"))
     }
 
+    @Test
+    fun `MediaLruCache preserves most recently accessed entries and evicts oldest`() {
+        val cache = com.example.data.ankidroid.MediaLruCache<String, String>(2)
+        cache.put("a", "uri_a")
+        cache.put("b", "uri_b")
+        // Touch "a" so "b" becomes least-recently-used
+        assertEquals("uri_a", cache["a"])
+        cache.put("c", "uri_c")
+
+        assertEquals(2, cache.size())
+        assertEquals("uri_a", cache["a"])
+        assertEquals(null, cache["b"])
+        assertEquals("uri_c", cache["c"])
+    }
+
+    @Test
+    fun `AnkiFieldMediaParser schedules WebView autoplay with 350ms wake-up delay`() {
+        val parsed = AnkiFieldMediaParser.parse("[sound:clip.mp4]")
+        assertTrue(parsed.fullHtmlDocument.contains("setTimeout"))
+        assertTrue(parsed.fullHtmlDocument.contains("350"))
+        assertTrue(parsed.fullHtmlDocument.contains("el.play()"))
+    }
+
     private open class FakeJvmAnkiRepository : AnkiDroidRepository {
         val submittedReviews = mutableListOf<Pair<Long, AnkiReviewRating>>()
         var lastUpdatedFields: List<String>? = null

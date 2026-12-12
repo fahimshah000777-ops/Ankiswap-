@@ -6,6 +6,10 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -272,7 +276,19 @@ fun AnkiSwipeNavGraph(
                 Box(modifier = Modifier.weight(1f).fillMaxSize()) {
                     NavHost(
                         navController = navController,
-                        startDestination = startDestination
+                        startDestination = startDestination,
+                        enterTransition = {
+                            fadeIn(animationSpec = tween(durationMillis = 130, easing = FastOutSlowInEasing))
+                        },
+                        exitTransition = {
+                            fadeOut(animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing))
+                        },
+                        popEnterTransition = {
+                            fadeIn(animationSpec = tween(durationMillis = 130, easing = FastOutSlowInEasing))
+                        },
+                        popExitTransition = {
+                            fadeOut(animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing))
+                        }
                     ) {
                         composable<WelcomeRoute> {
                             WelcomeScreen(

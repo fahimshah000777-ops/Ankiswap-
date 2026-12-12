@@ -933,8 +933,27 @@ object AnkiFieldMediaParser {
             <body>
                 $bodyHtml
                 <script>
-                    window.addEventListener('DOMContentLoaded', function() { $AUTO_PLAY_JS_SNIPPET });
-                    window.addEventListener('load', function() { $AUTO_PLAY_JS_SNIPPET });
+                    (function() {
+                        var delayedPlayTimer = null;
+                        function scheduleDelayedAutoPlay() {
+                            if (delayedPlayTimer !== null) {
+                                clearTimeout(delayedPlayTimer);
+                            }
+                            delayedPlayTimer = setTimeout(function() {
+                                $AUTO_PLAY_JS_SNIPPET
+                            }, 350);
+                        }
+                        window.addEventListener('DOMContentLoaded', function() {
+                            try {
+                                var media = document.querySelectorAll('audio, video');
+                                for (var i = 0; i < media.length; i++) {
+                                    media[i].pause();
+                                    media[i].currentTime = 0;
+                                }
+                            } catch (e) {}
+                        });
+                        window.addEventListener('load', scheduleDelayedAutoPlay);
+                    })();
                 </script>
             </body>
             </html>

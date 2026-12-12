@@ -60,6 +60,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -83,6 +84,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ankidroid.AnkiFieldMediaParser
 import com.example.data.ankidroid.AnkiMediaResolver
 import com.example.data.ankidroid.ParsedFieldContent
+import kotlinx.coroutines.delay
 import kotlin.math.abs
 
 private enum class SwipeGestureAxis {
@@ -272,6 +274,7 @@ fun RichFieldWebView(
 
     var isLoadingPage by remember { mutableStateOf(false) }
     var canGoBackInWebView by remember { mutableStateOf(false) }
+    var pageFinishedVersion by remember { mutableIntStateOf(0) }
     var webViewRef by remember { mutableStateOf<SwipeAwareWebView?>(null) }
     var lastLoadedPayload by remember { mutableStateOf<LoadedWebPayload?>(null) }
     var fullscreenVideoView by remember { mutableStateOf<View?>(null) }
@@ -295,10 +298,26 @@ fun RichFieldWebView(
         mediaPermissionGrantVersion,
         parsedTreeUri
     ) {
+        // Stop any previous card/field audio immediately on transition
+        oggAudioPlayer.stopAndRelease()
         if (parsed.audioSources.isNotEmpty()) {
+            // Wait 350ms so card/field transition and device/Bluetooth audio hardware wake cleanly
+            delay(350L)
             oggAudioPlayer.playSources(parsed.audioSources, parsedTreeUri)
-        } else {
-            oggAudioPlayer.stopAndRelease()
+        }
+    }
+
+    LaunchedEffect(pageFinishedVersion, cardKey, fieldIndex) {
+        if (pageFinishedVersion == 0) return@LaunchedEffect
+        val webView = webViewRef ?: return@LaunchedEffect
+        if (latestParsed.audioSources.isNotEmpty()) {
+            webView.evaluateJavascript(AnkiFieldMediaParser.PAUSE_HTML_AUDIO_JS_SNIPPET, null)
+        }
+        // Apply the same 350ms delay before invoking WebView auto-play JS
+        delay(350L)
+        webViewRef?.evaluateJavascript(AnkiFieldMediaParser.AUTO_PLAY_JS_SNIPPET, null)
+        if (latestParsed.audioSources.isNotEmpty()) {
+            webViewRef?.evaluateJavascript(AnkiFieldMediaParser.PAUSE_HTML_AUDIO_JS_SNIPPET, null)
         }
     }
 
@@ -447,10 +466,10 @@ fun RichFieldWebView(
                             isLoadingPage = false
                             canGoBackInWebView = view?.canGoBack() == true
                             if (url != null && url != "about:blank") {
-                                view?.evaluateJavascript(AnkiFieldMediaParser.AUTO_PLAY_JS_SNIPPET, null)
                                 if (latestParsed.audioSources.isNotEmpty()) {
                                     view?.evaluateJavascript(AnkiFieldMediaParser.PAUSE_HTML_AUDIO_JS_SNIPPET, null)
                                 }
+                                pageFinishedVersion++
                             }
                         }
 

@@ -460,6 +460,7 @@ class OggAudioPlayer(
                 needsAllFilesAccess = false
             )
             runCatching {
+                preparedPlayer.seekTo(0)
                 preparedPlayer.setVolume(1.0f, 1.0f)
                 preparedPlayer.start()
             }.onFailure { err ->

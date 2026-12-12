@@ -1,6 +1,8 @@
 package com.example.ui.study.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
@@ -288,8 +290,8 @@ internal fun SwipeDirectionBadge(
 ) {
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(),
-        exit = fadeOut(),
+        enter = fadeIn(animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing)),
+        exit = fadeOut(animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing)),
         modifier = modifier
     ) {
         Surface(
@@ -342,7 +344,11 @@ internal fun FullScreenCardDock(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        AnimatedVisibility(visible = !submissionError.isNullOrBlank()) {
+        AnimatedVisibility(
+            visible = !submissionError.isNullOrBlank(),
+            enter = fadeIn(animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing)),
+            exit = fadeOut(animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing))
+        ) {
             Surface(
                 color = MaterialTheme.colorScheme.secondaryContainer,
                 shape = RoundedCornerShape(12.dp),
